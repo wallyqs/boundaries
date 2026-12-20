@@ -1,0 +1,31 @@
+# Handoff
+
+Start here after `AGENTS.md`. Contracts live in `[[.Spec]]/`; earlier
+checkpoints are indexed by `docs/HISTORY.md`.
+
+## Current checkpoint
+
+[[.Date]]: the project was scaffolded by `boundaries init`. No behaviour has
+been transcribed yet.
+
+## Validation
+
+What `task verify` executed at this checkpoint, and what it skipped. A claim
+that was not executed is not a pass.
+
+- (none yet)
+
+## Resume work
+
+1. Point `compiler/oracle/` at the oracle and measure a first behaviour:
+   `task oracle`.
+2. Transcribe it into `[[.IRRoot]]` and run `task check`, `task compile`,
+   `task verify`.
+3. Classify the symbol in `ir/contract.json`.
+
+## Traps and commands
+
+- Never edit `packages/` (except the shells), `[[.OraclePath]]`, or fixture
+  expectations by hand.
+- `task verify` skips a target whose toolchain is missing; CI must run it with
+  `--require-toolchains`.

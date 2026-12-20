@@ -1,0 +1,1369 @@
+package backend
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/wallyqs/boundaries.dev/ir"
+)
+
+type rsBackend struct{}
+
+func init() { register(rsBackend{}) }
+
+func (rsBackend) Name() string      { return "rust" }
+func (rsBackend) Toolchain() string { return "cargo" }
+
+func (rsBackend) GeneratedCore(Options) string { return "src/core_gen.rs" }
+
+func (rsBackend) SourceSuffixes() []string { return []string{".rs"} }
+
+func (rsBackend) ConformanceCommand(Options, string) []string {
+	return []string{"cargo", "test", "--quiet", "--test", "conformance", "--", "--nocapture"}
+}
+
+func (rsBackend) TestCommand(Options) []string { return []string{"cargo", "test", "--quiet"} }
+
+func (rsBackend) DefinitionPattern(symbol string, public bool) string {
+	return `^\s*(pub\s+)?fn\s+` + rsFuncName(symbol) + `\b`
+}
+
+func (rsBackend) Binding(name string, public bool) string { return rsFuncName(name) }
+func (rsBackend) HostBinding(name string) string          { return rsHostName(name) }
+func (rsBackend) HostPattern(name string) string {
+	return `^\s*(pub(\(crate\))?\s+)?fn\s+` + rsHostName(name) + `\b`
+}
+
+// rsFuncName escapes functions whose names are Rust keywords.
+func rsFuncName(name string) string {
+	if rsReserved[name] {
+		return name + "_"
+	}
+	return name
+}
+
+var rsReserved = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`as break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while async await dyn abstract become box do final macro override priv typeof unsized virtual yield try
+		String Vec Option Some None Ok Err Result Error Box`) {
+		rsReserved[w] = true
+	}
+}
+
+func rsHostName(name string) string { return "host_" + name }
+
+// rsField escapes record fields that are Rust keywords.
+func rsField(name string) string {
+	if rsReserved[name] {
+		return name + "_"
+	}
+	return name
+}
+
+func rsOwned(t *ir.Type) string {
+	switch t.Kind {
+	case ir.KindBool:
+		return "bool"
+	case ir.KindI64:
+		return "i64"
+	case ir.KindF64:
+		return "f64"
+	case ir.KindString:
+		return "String"
+	case ir.KindBytes:
+		return "Vec<u8>"
+	case ir.KindList:
+		return "Vec<" + rsOwned(t.Elem) + ">"
+	case ir.KindOptional:
+		return "Option<" + rsOwned(t.Elem) + ">"
+	case ir.KindRecord:
+		return t.Name
+	}
+	return "()"
+}
+
+func rsParam(t *ir.Type) string {
+	switch t.Kind {
+	case ir.KindBool, ir.KindI64, ir.KindF64:
+		return rsOwned(t)
+	case ir.KindString:
+		return "&str"
+	case ir.KindBytes:
+		return "&[u8]"
+	case ir.KindList:
+		return "&[" + rsOwned(t.Elem) + "]"
+	}
+	return "&" + rsOwned(t)
+}
+
+func rsCopy(t *ir.Type) bool {
+	return t.Kind == ir.KindBool || t.Kind == ir.KindI64 || t.Kind == ir.KindF64
+}
+
+func rsString(s string) string {
+	var sb strings.Builder
+	sb.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"':
+			sb.WriteString(`\"`)
+		case r == '\\':
+			sb.WriteString(`\\`)
+		case r == '\n':
+			sb.WriteString(`\n`)
+		case r == '\r':
+			sb.WriteString(`\r`)
+		case r == '\t':
+			sb.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f || r == 0xFFFD:
+			fmt.Fprintf(&sb, `\u{%x}`, r)
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	sb.WriteByte('"')
+	return sb.String()
+}
+
+func rsBytesOwned(s string) string {
+	if len(s) == 0 {
+		return "Vec::<u8>::new()"
+	}
+	parts := make([]string, len(s))
+	for i := 0; i < len(s); i++ {
+		parts[i] = strconv.Itoa(int(s[i])) + "u8"
+	}
+	return "vec![" + strings.Join(parts, ", ") + "]"
+}
+
+func rsBytesRef(s string) string {
+	if len(s) == 0 {
+		return "(&[] as &[u8])"
+	}
+	parts := make([]string, len(s))
+	for i := 0; i < len(s); i++ {
+		parts[i] = strconv.Itoa(int(s[i])) + "u8"
+	}
+	return "(&[" + strings.Join(parts, ", ") + "][..])"
+}
+
+type rsGen struct {
+	b      *ir.Bundle
+	opts   Options
+	w      *writer
+	needs  needs
+	taken  map[string]bool
+	f      *ir.Func
+	locals *names
+	params map[string]bool // bindings that are parameters, hence references
+}
+
+func (g *rsGen) local(name string) string {
+	return g.locals.bind(name, unprefix(name, "bnd_"), g.clash)
+}
+
+// clash reports spellings a local must avoid: reserved words and module
+// symbols. The runtime helpers' prefix is kept out by unprefix.
+func (g *rsGen) clash(s string) bool { return rsReserved[s] || g.taken[s] }
+
+func (rsBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
+	g := &rsGen{b: b, opts: opts, needs: needs{}, taken: map[string]bool{}}
+	funcs := funcsFor(b, "rust")
+	for _, f := range funcs {
+		g.taken[rsFuncName(f.Name)] = true
+	}
+	body := newWriter("    ")
+	g.w = body
+	var symbols []string
+	for _, r := range b.RecordList() {
+		g.record(r)
+		symbols = append(symbols, r.Name)
+	}
+	for _, f := range funcs {
+		g.function(f)
+		symbols = append(symbols, rsFuncName(f.Name))
+	}
+	helpers := g.prelude()
+
+	out := newWriter("    ")
+	out.line("// Code generated by boundaries compile; DO NOT EDIT.")
+	out.line("//")
+	out.line("// The generated core of %s: every function here is compiled from the project's", opts.Project)
+	out.line("// IR and reproduces the oracle it names. Behaviour lives in the IR; shell.rs")
+	out.line("// supplies the host capabilities and any idiomatic wrappers.")
+	out.line("#![allow(unused_mut, unused_variables, unused_parens, clippy::all)]")
+	out.line("")
+	out.line("// %s", MarkerBegin)
+	out.line("")
+	out.line("/// Returned by functions whose IR declares throws; the message is the IR's core.fail text.")
+	out.line("#[derive(Debug, Clone, PartialEq, Eq)]")
+	out.line("pub struct Error {")
+	out.line("    pub message: String,")
+	out.line("}")
+	out.line("")
+	out.line("impl std::fmt::Display for Error {")
+	out.line("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {")
+	out.line("        f.write_str(&self.message)")
+	out.line("    }")
+	out.line("}")
+	out.line("")
+	out.line("impl std::error::Error for Error {}")
+	out.line("")
+	if hosts := b.HostList(); len(hosts) > 0 {
+		out.line("// Host capabilities the shell must implement (see shell.rs):")
+		for _, h := range hosts {
+			g.locals = newNames()
+			out.line("//   pub(crate) fn %s(%s) -> %s", rsHostName(h.Name), g.paramList(h.Params), rsResult(h.Ret, h.Throws))
+		}
+		out.line("")
+	}
+	out.raw(body.String())
+	out.raw(helpers)
+	out.line("// %s", MarkerEnd)
+	core := out.String()
+	region, _ := Region(core)
+
+	o := &Output{}
+	o.add("src/core_gen.rs", core)
+	o.add("tests/conformance.rs", g.conformance(funcs))
+	o.add("API.md", apiDoc(b, opts, "Rust", func(n string, _ bool) string { return rsFuncName(n) }, g.signature, func(n string) string { return n }, rsField, rsOwned))
+	o.add("boundaries-capabilities.json", capabilities(b, opts, func(n string, _ bool) string { return rsFuncName(n) }, func(n string) string { return n }, rsHostName))
+	var hostNames []string
+	for _, h := range b.HostList() {
+		hostNames = append(hostNames, rsHostName(h.Name))
+	}
+	o.add("boundaries-provenance.json", provenance(b, opts, "src/core_gen.rs", []string{"src/core_gen.rs", "tests/conformance.rs", "API.md", "boundaries-capabilities.json", "boundaries-provenance.json"}, region, symbols, hostNames))
+	o.once("Cargo.toml", fmt.Sprintf("[package]\nname = %q\nversion = %q\nedition = \"2021\"\ndescription = \"%s, compiled from its IR by boundaries\"\n\n[lib]\nname = %q\npath = \"src/lib.rs\"\n\n[dependencies]\n", opts.Target.Module, opts.Version, opts.Project, opts.Target.Ident))
+	o.once("src/lib.rs", fmt.Sprintf("//! %s for Rust, compiled from the project's IR by boundaries.\n//!\n//! The generated core is `core_gen`; this crate re-exports it. `shell` holds\n//! the hand-written host capabilities and any idiomatic wrappers.\n\n// The emitter, not rustfmt, shapes the generated core: a crate-wide\n// `cargo fmt` must not rewrite it, or the drift gate fails.\n#[rustfmt::skip]\nmod core_gen;\nmod shell;\n\npub use core_gen::*;\n", opts.Project))
+	o.once("src/shell.rs", g.shell())
+	o.once("README.md", fmt.Sprintf("# %s for Rust\n\nCrate `%s`, edition 2021, no dependencies.\n\nCompiled from the project's IR by `boundaries compile`. The generated core\n(`src/core_gen.rs`) owns every behavioural decision; the shell (`src/shell.rs`)\nowns the host capabilities and any idiomatic wrappers. Edit the IR or the\nshell, never the generated files.\n\n- `API.md` lists the public functions and the oracle each one reproduces.\n- `cargo test --test conformance` replays the fixtures measured from the oracle.\n", opts.Project, opts.Target.Module))
+	return o, nil
+}
+
+func rsResult(t *ir.Type, throws bool) string {
+	if throws {
+		return "Result<" + rsOwned(t) + ", Error>"
+	}
+	return rsOwned(t)
+}
+
+func (g *rsGen) paramList(params []*ir.Param) string {
+	parts := make([]string, len(params))
+	for i, p := range params {
+		parts[i] = g.local(p.Name) + ": " + rsParam(p.Type)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (g *rsGen) signature(f *ir.Func) string {
+	g.locals = newNames()
+	return fmt.Sprintf("pub fn %s(%s) -> %s", rsFuncName(f.Name), g.paramList(f.Params), rsResult(f.Ret, f.Throws))
+}
+
+func (g *rsGen) record(r *ir.Record) {
+	w := g.w
+	if a := r.Attr("doc"); a != nil {
+		w.line("/// %s", a.Str)
+	} else {
+		w.line("/// An immutable record from the IR.")
+	}
+	w.line("#[derive(Debug, Clone, PartialEq)]")
+	w.line("pub struct %s {", r.Name)
+	w.in()
+	for _, f := range r.Fields {
+		w.line("pub %s: %s,", rsField(f.Name), rsOwned(f.Type))
+	}
+	w.out()
+	w.line("}")
+	w.line("")
+}
+
+func (g *rsGen) function(f *ir.Func) {
+	g.f = f
+	g.locals = newNames()
+	g.params = map[string]bool{}
+	for _, p := range f.Params {
+		g.params[p.Name] = true
+	}
+	w := g.w
+	if a := f.Attr("doc"); a != nil {
+		w.line("/// %s", a.Str)
+		w.line("///")
+	}
+	w.line("/// Oracle: %s", f.Oracle())
+	vis := "pub "
+	if !f.Public() {
+		vis = ""
+	}
+	w.line("%sfn %s(%s) -> %s {", vis, rsFuncName(f.Name), g.paramList(f.Params), rsResult(f.Ret, f.Throws))
+	w.in()
+	g.block(f.Body)
+	w.out()
+	w.line("}")
+	w.line("")
+}
+
+// ref renders an operand as a borrowed value: &str, &[u8], &[T], &Option<T>,
+// &Record, or the value itself for Copy types.
+func (g *rsGen) ref(o *ir.Operand) string {
+	t := o.Type
+	if !o.IsBinding() {
+		return g.literal(o.Lit, t, false)
+	}
+	name := g.local(o.Binding)
+	if rsCopy(t) {
+		return name
+	}
+	if g.params[o.Binding] {
+		return name
+	}
+	switch t.Kind {
+	case ir.KindString:
+		return name + ".as_str()"
+	case ir.KindBytes, ir.KindList:
+		return name + ".as_slice()"
+	}
+	return "(&" + name + ")"
+}
+
+// owned renders an operand as an owned value.
+func (g *rsGen) owned(o *ir.Operand) string {
+	t := o.Type
+	if !o.IsBinding() {
+		return g.literal(o.Lit, t, true)
+	}
+	name := g.local(o.Binding)
+	if rsCopy(t) {
+		return name
+	}
+	if g.params[o.Binding] {
+		switch t.Kind {
+		case ir.KindString:
+			return name + ".to_string()"
+		case ir.KindBytes, ir.KindList:
+			return name + ".to_vec()"
+		}
+		return name + ".clone()"
+	}
+	return name + ".clone()"
+}
+
+func (g *rsGen) literal(l *ir.Literal, t *ir.Type, owned bool) string {
+	switch l.Kind {
+	case ir.LitBool:
+		return strconv.FormatBool(l.Bool)
+	case ir.LitInt:
+		if t != nil && t.Kind == ir.KindF64 {
+			return "(" + strconv.FormatInt(l.Int, 10) + ".0f64)"
+		}
+		return "(" + strconv.FormatInt(l.Int, 10) + "i64)"
+	case ir.LitFloat:
+		switch {
+		case math.IsNaN(l.Float):
+			return "f64::NAN"
+		case math.IsInf(l.Float, 1):
+			return "f64::INFINITY"
+		case math.IsInf(l.Float, -1):
+			return "f64::NEG_INFINITY"
+		}
+		s := strconv.FormatFloat(l.Float, 'g', -1, 64)
+		if !strings.ContainsAny(s, ".e") {
+			s += ".0"
+		}
+		return "(" + s + "f64)"
+	case ir.LitString:
+		if t != nil && t.Kind == ir.KindBytes {
+			if owned {
+				return rsBytesOwned(l.Str)
+			}
+			return rsBytesRef(l.Str)
+		}
+		if owned {
+			return rsString(l.Str) + ".to_string()"
+		}
+		return rsString(l.Str)
+	}
+	return "()"
+}
+
+func (g *rsGen) block(stmts []ir.Stmt) {
+	w := g.w
+	for _, s := range stmts {
+		c := ir.CommentsOf(s)
+		for _, lc := range c.Leading {
+			w.line("//%s", commentText(lc))
+		}
+		switch s := s.(type) {
+		case *ir.AssignStmt:
+			if s.Declare {
+				w.line("let mut %s: %s = %s;", g.local(s.Target), rsOwned(s.Expr.Type), g.expr(s.Expr))
+			} else {
+				w.line("%s = %s;", g.local(s.Target), g.expr(s.Expr))
+			}
+		case *ir.IfStmt:
+			w.line("if %s {", g.ref(s.Cond))
+			w.in()
+			g.block(s.Then)
+			w.out()
+			if s.HasElse {
+				w.line("} else {")
+				w.in()
+				g.block(s.Else)
+				w.out()
+			}
+			w.line("}")
+		case *ir.LoopStmt:
+			w.line("loop {")
+			w.in()
+			g.block(s.Body)
+			w.out()
+			w.line("}")
+		case *ir.ForStmt:
+			item := g.local(s.Item)
+			list := g.ref(s.List)
+			raw := "bnd_i_" + item
+			elem := s.List.Type.Elem
+			rebinds := assigns(s.Body, s.List.Binding)
+			if rebinds {
+				// The body reassigns the list's binding, but the loop iterates
+				// the list it held when the loop began: iterate a snapshot.
+				l := "bnd_l_" + item
+				w.line("let %s: %s = %s;", l, rsOwned(s.List.Type), g.owned(s.List))
+				list = l + ".as_slice()"
+			}
+			if !rsCopy(elem) && !assigns(s.Body, s.Item) {
+				// Borrow each item instead of cloning it: the checker forbids
+				// mutating the iterated list inside the loop and the body
+				// reassigns neither binding, so the borrow outlives no change.
+				// The item then reads like a parameter (&str, &[T], &R).
+				it := "bnd_it_" + item
+				if s.Index != "" {
+					w.line("for (%s, %s) in %s.iter().enumerate() {", raw, it, list)
+				} else {
+					w.line("for %s in %s.iter() {", it, list)
+				}
+				w.in()
+				w.line("let %s: %s = %s;", item, rsParam(elem), it)
+				g.params[s.Item] = true
+			} else {
+				w.line("for %s in 0..%s.len() {", raw, list)
+				w.in()
+				w.line("let mut %s: %s = %s[%s].clone();", item, rsOwned(elem), list, raw)
+			}
+			if s.Index != "" {
+				w.line("let mut %s: i64 = %s as i64;", g.local(s.Index), raw)
+			}
+			g.block(s.Body)
+			w.out()
+			w.line("}")
+		case *ir.BreakStmt:
+			w.line("break;")
+		case *ir.ContinueStmt:
+			w.line("continue;")
+		case *ir.ReturnStmt:
+			if g.f.Throws {
+				w.line("return Ok(%s);", g.owned(s.Value))
+			} else {
+				w.line("return %s;", g.owned(s.Value))
+			}
+		case *ir.FailStmt:
+			w.line("return Err(Error { message: %s });", g.owned(s.Message))
+		case *ir.PushStmt:
+			w.line("%s.push(%s);", g.local(s.List.Binding), g.owned(s.Value))
+		case *ir.SetStmt:
+			w.line("%s[%s as usize] = %s;", g.local(s.List.Binding), g.ref(s.Index), g.owned(s.Value))
+		}
+	}
+}
+
+func (g *rsGen) expr(e *ir.Expr) string {
+	r := func(i int) string { return g.ref(e.Args[i]) }
+	o := func(i int) string { return g.owned(e.Args[i]) }
+	at := func(i int) *ir.Type { return e.Args[i].Type }
+	switch e.Op {
+	case "core.literal":
+		return g.literal(e.Lit, e.Type, true)
+	case "core.call":
+		var params []*ir.Param
+		var name string
+		throws := false
+		if h := g.b.Hosts[e.Callee]; h != nil {
+			params, name, throws = h.Params, "crate::shell::"+rsHostName(e.Callee), h.Throws
+		} else {
+			f := g.b.Funcs[e.Callee]
+			params, name, throws = f.Params, rsFuncName(f.Name), f.Throws
+		}
+		var args []string
+		for i := range e.Args {
+			if rsCopy(params[i].Type) {
+				args = append(args, r(i))
+			} else {
+				args = append(args, r(i))
+			}
+		}
+		call := name + "(" + strings.Join(args, ", ") + ")"
+		if throws {
+			call += "?"
+		}
+		return call
+	case "core.record":
+		rec := g.b.Records[e.Callee]
+		var parts []string
+		for i, f := range rec.Fields {
+			parts = append(parts, rsField(f.Name)+": "+o(i))
+		}
+		return rec.Name + " { " + strings.Join(parts, ", ") + " }"
+	case "core.field":
+		field := rsField(e.Args[1].Lit.Str)
+		if rsCopy(e.Type) {
+			return r(0) + "." + field
+		}
+		return r(0) + "." + field + ".clone()"
+	case "core.copy":
+		return o(0)
+	case "core.select":
+		return "(if " + r(0) + " { " + o(1) + " } else { " + o(2) + " })"
+	case "core.add":
+		return "(" + r(0) + " + " + r(1) + ")"
+	case "core.sub":
+		return "(" + r(0) + " - " + r(1) + ")"
+	case "core.mul":
+		return "(" + r(0) + " * " + r(1) + ")"
+	case "core.div":
+		return "(" + r(0) + " / " + r(1) + ")"
+	case "core.rem":
+		return "(" + r(0) + " % " + r(1) + ")"
+	case "core.neg":
+		return "(-" + r(0) + ")"
+	case "core.min":
+		return r(0) + ".min(" + r(1) + ")"
+	case "core.max":
+		return r(0) + ".max(" + r(1) + ")"
+	case "core.abs":
+		return r(0) + ".abs()"
+	case "core.eq", "core.ne":
+		op := "=="
+		if e.Op == "core.ne" {
+			op = "!="
+		}
+		return "(" + r(0) + " " + op + " " + r(1) + ")"
+	case "core.lt", "core.lte", "core.gt", "core.gte":
+		op := map[string]string{"core.lt": "<", "core.lte": "<=", "core.gt": ">", "core.gte": ">="}[e.Op]
+		if at(0).Kind == ir.KindString {
+			return "(" + r(0) + ".as_bytes() " + op + " " + r(1) + ".as_bytes())"
+		}
+		return "(" + r(0) + " " + op + " " + r(1) + ")"
+	case "core.and":
+		return "(" + r(0) + " && " + r(1) + ")"
+	case "core.or":
+		return "(" + r(0) + " || " + r(1) + ")"
+	case "core.not":
+		return "(!" + r(0) + ")"
+	case "core.i64_to_f64":
+		return "(" + r(0) + " as f64)"
+	case "core.f64_to_i64":
+		return "(" + r(0) + " as i64)"
+	case "core.decimal":
+		return r(0) + ".to_string()"
+	case "core.parse_i64":
+		return r(0) + ".parse::<i64>().ok()"
+	case "core.utf8":
+		return r(0) + ".as_bytes().to_vec()"
+	case "core.from_utf8":
+		return "String::from_utf8(" + r(0) + ".to_vec()).ok()"
+	case "core.byte":
+		return "vec![" + g.needs.use("bnd_byte") + "(" + r(0) + ")]"
+	case "core.from_codepoint":
+		return g.needs.use("bnd_from_codepoint") + "(" + r(0) + ")"
+	case "core.codepoint_at":
+		return g.needs.use("bnd_codepoint_at") + "(" + r(0) + ", " + r(1) + ")"
+	case "core.byte_at":
+		return "(" + r(0) + "[" + r(1) + " as usize] as i64)"
+	case "core.length":
+		if at(0).Kind == ir.KindString {
+			return "(" + r(0) + ".chars().count() as i64)"
+		}
+		return "(" + r(0) + ".len() as i64)"
+	case "core.concat":
+		var parts []string
+		for i := range e.Args {
+			parts = append(parts, r(i))
+		}
+		if e.Type.Kind == ir.KindString {
+			// concat on [&str] sizes the result once; format! goes through
+			// the formatting machinery and grows as it writes.
+			return "[" + strings.Join(parts, ", ") + "].concat()"
+		}
+		return "[" + strings.Join(parts, ", ") + "].concat()"
+	case "core.slice":
+		if e.Type.Kind == ir.KindString {
+			return g.needs.use("bnd_slice_str") + "(" + r(0) + ", " + r(1) + ", " + r(2) + ")"
+		}
+		return g.needs.use("bnd_slice") + "(" + r(0) + ", " + r(1) + ", " + r(2) + ")"
+	case "core.get":
+		return r(0) + "[" + r(1) + " as usize].clone()"
+	case "core.contains":
+		return r(0) + ".contains(" + r(1) + ")"
+	case "core.starts_with":
+		return r(0) + ".starts_with(" + r(1) + ")"
+	case "core.ends_with":
+		return r(0) + ".ends_with(" + r(1) + ")"
+	case "core.index_of":
+		return g.needs.use("bnd_index_of") + "(" + r(0) + ", " + r(1) + ")"
+	case "core.split":
+		return g.needs.use("bnd_split") + "(" + r(0) + ", " + r(1) + ")"
+	case "core.join":
+		return r(0) + ".join(" + r(1) + ")"
+	case "core.repeat":
+		return g.needs.use("bnd_repeat") + "(" + r(0) + ", " + r(1) + ")"
+	case "core.trim_space":
+		return r(0) + ".trim().to_string()"
+	case "core.trim_ascii":
+		return r(0) + ".trim_matches(|c: char| matches!(c, ' ' | '\\t' | '\\n' | '\\r' | '\\u{c}' | '\\u{b}')).to_string()"
+	case "core.ascii_lower":
+		return r(0) + ".to_ascii_lowercase()"
+	case "core.ascii_upper":
+		return r(0) + ".to_ascii_uppercase()"
+	case "core.list":
+		return "Vec::new()"
+	case "core.some":
+		return "Some(" + o(0) + ")"
+	case "core.none":
+		return "None"
+	case "core.is_some":
+		return r(0) + ".is_some()"
+	case "core.is_none":
+		return r(0) + ".is_none()"
+	case "core.unwrap":
+		return r(0) + ".clone().expect(\"unwrap of an absent value\")"
+	case "core.unwrap_or":
+		return r(0) + ".clone().unwrap_or(" + o(1) + ")"
+	}
+	panic("rust backend: no lowering for " + e.Op)
+}
+
+var rsHelpers = map[string]string{
+	"bnd_byte": `fn bnd_byte(v: i64) -> u8 {
+    if !(0..=255).contains(&v) {
+        panic!("byte out of range");
+    }
+    v as u8
+}`,
+	"bnd_from_codepoint": `fn bnd_from_codepoint(cp: i64) -> String {
+    if cp < 0 || cp > 0x10FFFF {
+        panic!("invalid code point");
+    }
+    char::from_u32(cp as u32).expect("invalid code point").to_string()
+}`,
+	"bnd_codepoint_at": `fn bnd_codepoint_at(s: &str, i: i64) -> i64 {
+    if i < 0 {
+        panic!("codepoint index out of range");
+    }
+    s.chars().nth(i as usize).expect("codepoint index out of range") as i64
+}`,
+	"bnd_clamp": `fn bnd_clamp(n: usize, start: i64, end: i64) -> (usize, usize) {
+    let n = n as i64;
+    let s = start.max(0).min(n);
+    let e = end.max(s).min(n);
+    (s as usize, e as usize)
+}`,
+	"bnd_slice": `fn bnd_slice<T: Clone>(v: &[T], start: i64, end: i64) -> Vec<T> {
+    let (s, e) = bnd_clamp(v.len(), start, end);
+    v[s..e].to_vec()
+}`,
+	"bnd_slice_str": `fn bnd_slice_str(s: &str, start: i64, end: i64) -> String {
+    // Walk to the byte offsets of the code-point bounds and copy once,
+    // rather than decoding the whole string into a Vec<char>.
+    let start = start.max(0) as usize;
+    let end = end.max(0) as usize;
+    if end <= start {
+        return String::new();
+    }
+    let mut lo = s.len();
+    let mut hi = s.len();
+    for (n, (i, _)) in s.char_indices().enumerate() {
+        if n == start {
+            lo = i;
+        }
+        if n == end {
+            hi = i;
+            break;
+        }
+    }
+    s[lo..hi].to_string()
+}`,
+	"bnd_index_of": `fn bnd_index_of(s: &str, sub: &str) -> i64 {
+    match s.find(sub) {
+        Some(i) => s[..i].chars().count() as i64,
+        None => -1,
+    }
+}`,
+	"bnd_split": `fn bnd_split(s: &str, sep: &str) -> Vec<String> {
+    if sep.is_empty() {
+        panic!("empty separator");
+    }
+    s.split(sep).map(String::from).collect()
+}`,
+	"bnd_repeat": `fn bnd_repeat(s: &str, n: i64) -> String {
+    if n < 0 {
+        panic!("negative repeat count");
+    }
+    s.repeat(n as usize)
+}`,
+}
+
+func (g *rsGen) prelude() string {
+	if g.needs["bnd_slice"] {
+		g.needs.use("bnd_clamp")
+	}
+	names := g.needs.sorted()
+	if len(names) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("// Runtime primitives the lowering uses. They implement the Core operations'\n// documented semantics where Rust's own differ.\n\n")
+	for _, n := range names {
+		sb.WriteString(rsHelpers[n])
+		sb.WriteString("\n\n")
+	}
+	return sb.String()
+}
+
+func (g *rsGen) shell() string {
+	w := newWriter("    ")
+	w.line("//! The hand-written shell of %s for Rust.", g.opts.Project)
+	w.line("//!")
+	w.line("//! It implements the host capabilities the IR declares and may add idiomatic")
+	w.line("//! wrappers over the generated core. It must not decide anything the IR owns.")
+	w.line("")
+	hosts := g.b.HostList()
+	if len(hosts) == 0 {
+		w.line("// The IR declares no host capabilities yet. When it does, implement them here")
+		w.line("// as pub(crate) functions named host_<name>; the generated core calls them.")
+		return w.String()
+	}
+	w.line("#![allow(unused_imports, unused_variables)]")
+	w.line("use crate::core_gen::*;")
+	w.line("")
+	for _, h := range hosts {
+		g.locals = newNames()
+		if a := h.Attr("doc"); a != nil {
+			w.line("/// %s", a.Str)
+		} else {
+			w.line("/// Implements the IR host capability @%s.", h.Name)
+		}
+		w.line("#[allow(dead_code)]")
+		w.line("pub(crate) fn %s(%s) -> %s {", rsHostName(h.Name), g.paramList(h.Params), rsResult(h.Ret, h.Throws))
+		w.line("    unimplemented!(\"host @%s is not implemented in the Rust shell\")", h.Name)
+		w.line("}")
+		w.line("")
+	}
+	return w.String()
+}
+
+// ---- conformance test with its own JSON reader ----
+
+func (g *rsGen) conformance(funcs []*ir.Func) string {
+	w := newWriter("    ")
+	w.line("// Code generated by boundaries compile; DO NOT EDIT.")
+	w.line("//")
+	w.line("// Replays every fixture the oracle extractor measured through the generated")
+	w.line("// core. BOUNDARIES_FIXTURES overrides the fixtures directory. The JSON reader")
+	w.line("// below is deliberately minimal so the package stays dependency-free.")
+	w.line("#![allow(clippy::all, unused_variables, unused_mut, dead_code)]")
+	w.line("")
+	w.line("use %s::*;", g.opts.Target.Ident)
+	w.line("")
+	w.line("// %s", MarkerBegin)
+	w.line("")
+	for _, r := range g.b.RecordList() {
+		w.line("fn bnd_dec_rec_%s(v: &Json) -> Result<%s, String> {", r.Name, r.Name)
+		w.in()
+		w.line("let obj = v.as_object().ok_or_else(|| \"expected an object for %s\".to_string())?;", r.Name)
+		for _, f := range r.Fields {
+			w.line("let %s = %s.map_err(|e| format!(\"%s.%s: {}\", e))?;", rsField(f.Name), g.rsDecoder(f.Type, "obj.get(\""+f.Name+"\").unwrap_or(&Json::Null)"), r.Name, f.Name)
+		}
+		var names []string
+		for _, f := range r.Fields {
+			names = append(names, rsField(f.Name))
+		}
+		w.line("Ok(%s { %s })", r.Name, strings.Join(names, ", "))
+		w.out()
+		w.line("}")
+		w.line("")
+		w.line("fn bnd_enc_rec_%s(r: &%s) -> Json {", r.Name, r.Name)
+		w.in()
+		w.line("Json::Object(vec![")
+		for _, f := range r.Fields {
+			w.line("    (%q.to_string(), %s),", f.Name, g.rsEncoder(f.Type, "&r."+rsField(f.Name)))
+		}
+		w.line("])")
+		w.out()
+		w.line("}")
+		w.line("")
+	}
+	w.line("enum Outcome {")
+	w.line("    Unknown,")
+	w.line("    Result(Json),")
+	w.line("    Failure(String),")
+	w.line("    Error(String),")
+	w.line("}")
+	w.line("")
+	w.line("fn bnd_dispatch(name: &str, args: &[Json]) -> Outcome {")
+	w.in()
+	w.line("match name {")
+	w.in()
+	for _, f := range funcs {
+		if !f.Public() {
+			continue
+		}
+		w.line("%q => {", f.Name)
+		w.in()
+		w.line("if args.len() != %d {", len(f.Params))
+		w.line("    return Outcome::Error(format!(\"%s takes %d argument(s), fixture has {}\", args.len()));", f.Name, len(f.Params))
+		w.line("}")
+		var call []string
+		for i, p := range f.Params {
+			name := fmt.Sprintf("a%d", i)
+			w.line("let %s = match %s { Ok(v) => v, Err(e) => return Outcome::Error(format!(\"argument %d (%s): {}\", e)) };", name, g.rsDecoder(p.Type, "&args["+strconv.Itoa(i)+"]"), i, p.Name)
+			switch {
+			case rsCopy(p.Type):
+				call = append(call, name)
+			case p.Type.Kind == ir.KindString:
+				call = append(call, name+".as_str()")
+			case p.Type.Kind == ir.KindBytes || p.Type.Kind == ir.KindList:
+				call = append(call, name+".as_slice()")
+			default:
+				call = append(call, "&"+name)
+			}
+		}
+		expr := rsFuncName(f.Name) + "(" + strings.Join(call, ", ") + ")"
+		if f.Throws {
+			w.line("match %s {", expr)
+			w.line("    Ok(r) => Outcome::Result(%s),", g.rsEncoder(f.Ret, "&r"))
+			w.line("    Err(e) => Outcome::Failure(e.message),")
+			w.line("}")
+		} else {
+			w.line("let r = %s;", expr)
+			w.line("Outcome::Result(%s)", g.rsEncoder(f.Ret, "&r"))
+		}
+		w.out()
+		w.line("}")
+	}
+	w.line("_ => Outcome::Unknown,")
+	w.out()
+	w.line("}")
+	w.out()
+	w.line("}")
+	w.line("")
+	w.line("fn bnd_normalize(name: &str, expected: &Json) -> Result<Json, String> {")
+	w.in()
+	w.line("match name {")
+	w.in()
+	for _, f := range funcs {
+		if !f.Public() {
+			continue
+		}
+		w.line("%q => Ok(%s),", f.Name, g.rsEncoder(f.Ret, "&"+g.rsDecoder(f.Ret, "expected")+"?"))
+	}
+	w.line("_ => Err(\"unknown function\".to_string()),")
+	w.out()
+	w.line("}")
+	w.out()
+	w.line("}")
+	w.line("")
+	w.line("// %s", MarkerEnd)
+	w.line("")
+	w.raw(strings.ReplaceAll(rsRunner, "__FIXTURES__", g.opts.Fixtures))
+	return w.String()
+}
+
+func (g *rsGen) rsDecoder(t *ir.Type, src string) string {
+	switch t.Kind {
+	case ir.KindBool:
+		return "bnd_dec_bool(" + src + ")"
+	case ir.KindI64:
+		return "bnd_dec_i64(" + src + ")"
+	case ir.KindF64:
+		return "bnd_dec_f64(" + src + ")"
+	case ir.KindString:
+		return "bnd_dec_string(" + src + ")"
+	case ir.KindBytes:
+		return "bnd_dec_bytes(" + src + ")"
+	case ir.KindList:
+		return "bnd_dec_list(" + src + ", |x| " + g.rsDecoder(t.Elem, "x") + ")"
+	case ir.KindOptional:
+		return "bnd_dec_optional(" + src + ", |x| " + g.rsDecoder(t.Elem, "x") + ")"
+	case ir.KindRecord:
+		return "bnd_dec_rec_" + t.Name + "(" + src + ")"
+	}
+	return "Err(\"unsupported\".to_string())"
+}
+
+func (g *rsGen) rsEncoder(t *ir.Type, src string) string {
+	src = "(" + src + ")"
+	switch t.Kind {
+	case ir.KindBool:
+		return "Json::Bool(*" + src + ")"
+	case ir.KindI64:
+		return "Json::Num((*" + src + ").to_string())"
+	case ir.KindF64:
+		return "bnd_enc_f64(*" + src + ")"
+	case ir.KindString:
+		return "Json::Str(" + src + ".to_string())"
+	case ir.KindBytes:
+		return "bnd_enc_bytes(" + src + ")"
+	case ir.KindList:
+		return "Json::Array(" + src + ".iter().map(|x| " + g.rsEncoder(t.Elem, "x") + ").collect())"
+	case ir.KindOptional:
+		return "match " + src + " { Some(x) => " + g.rsEncoder(t.Elem, "x") + ", None => Json::Null }"
+	case ir.KindRecord:
+		return "bnd_enc_rec_" + t.Name + "(" + src + ")"
+	}
+	return "Json::Null"
+}
+
+const rsRunner = `#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn as_object(&self) -> Option<&Vec<(String, Json)>> {
+        match self {
+            Json::Object(o) => Some(o),
+            _ => None,
+        }
+    }
+}
+
+trait Lookup {
+    fn get(&self, key: &str) -> Option<&Json>;
+}
+
+impl Lookup for Vec<(String, Json)> {
+    fn get(&self, key: &str) -> Option<&Json> {
+        self.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+}
+
+struct Reader<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn ws(&mut self) {
+        while self.i < self.s.len() && matches!(self.s[self.i], b' ' | b'\n' | b'\r' | b'\t') {
+            self.i += 1;
+        }
+    }
+
+    fn value(&mut self) -> Result<Json, String> {
+        self.ws();
+        if self.i >= self.s.len() {
+            return Err("unexpected end of JSON".to_string());
+        }
+        match self.s[self.i] {
+            b'n' => self.lit("null", Json::Null),
+            b't' => self.lit("true", Json::Bool(true)),
+            b'f' => self.lit("false", Json::Bool(false)),
+            b'"' => Ok(Json::Str(self.string()?)),
+            b'[' => {
+                self.i += 1;
+                let mut out = Vec::new();
+                self.ws();
+                if self.i < self.s.len() && self.s[self.i] == b']' {
+                    self.i += 1;
+                    return Ok(Json::Array(out));
+                }
+                loop {
+                    out.push(self.value()?);
+                    self.ws();
+                    match self.s.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b']') => {
+                            self.i += 1;
+                            return Ok(Json::Array(out));
+                        }
+                        _ => return Err("expected , or ]".to_string()),
+                    }
+                }
+            }
+            b'{' => {
+                self.i += 1;
+                let mut out = Vec::new();
+                self.ws();
+                if self.i < self.s.len() && self.s[self.i] == b'}' {
+                    self.i += 1;
+                    return Ok(Json::Object(out));
+                }
+                loop {
+                    self.ws();
+                    let key = self.string()?;
+                    self.ws();
+                    if self.s.get(self.i) != Some(&b':') {
+                        return Err("expected :".to_string());
+                    }
+                    self.i += 1;
+                    let v = self.value()?;
+                    out.push((key, v));
+                    self.ws();
+                    match self.s.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b'}') => {
+                            self.i += 1;
+                            return Ok(Json::Object(out));
+                        }
+                        _ => return Err("expected , or }".to_string()),
+                    }
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = self.i;
+                while self.i < self.s.len() && matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                    self.i += 1;
+                }
+                Ok(Json::Num(String::from_utf8_lossy(&self.s[start..self.i]).to_string()))
+            }
+            c => Err(format!("unexpected byte {} in JSON", c)),
+        }
+    }
+
+    fn lit(&mut self, word: &str, v: Json) -> Result<Json, String> {
+        if self.s[self.i..].starts_with(word.as_bytes()) {
+            self.i += word.len();
+            Ok(v)
+        } else {
+            Err(format!("expected {}", word))
+        }
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        if self.s.get(self.i) != Some(&b'"') {
+            return Err("expected a string".to_string());
+        }
+        self.i += 1;
+        let mut out: Vec<u8> = Vec::new();
+        while self.i < self.s.len() {
+            let c = self.s[self.i];
+            self.i += 1;
+            match c {
+                b'"' => return String::from_utf8(out).map_err(|e| e.to_string()),
+                b'\\' => {
+                    let e = self.s[self.i];
+                    self.i += 1;
+                    match e {
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        b'/' => out.push(b'/'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            let hex = std::str::from_utf8(&self.s[self.i..self.i + 4]).map_err(|e| e.to_string())?;
+                            let mut cp = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+                            self.i += 4;
+                            if (0xD800..0xDC00).contains(&cp) && self.s[self.i..].starts_with(b"\\u") {
+                                let hex2 = std::str::from_utf8(&self.s[self.i + 2..self.i + 6]).map_err(|e| e.to_string())?;
+                                let lo = u32::from_str_radix(hex2, 16).map_err(|e| e.to_string())?;
+                                if (0xDC00..0xE000).contains(&lo) {
+                                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                    self.i += 6;
+                                }
+                            }
+                            let ch = char::from_u32(cp).ok_or("bad escape")?;
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                        }
+                        _ => return Err("bad escape".to_string()),
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        Err("unterminated string".to_string())
+    }
+}
+
+fn bnd_parse_json(s: &str) -> Result<Json, String> {
+    let mut r = Reader { s: s.as_bytes(), i: 0 };
+    r.value()
+}
+
+fn bnd_dec_bool(v: &Json) -> Result<bool, String> {
+    match v {
+        Json::Bool(b) => Ok(*b),
+        _ => Err("expected a boolean".to_string()),
+    }
+}
+
+fn bnd_dec_i64(v: &Json) -> Result<i64, String> {
+    match v {
+        Json::Num(n) => n.parse::<i64>().or_else(|_| {
+            let f: f64 = n.parse().map_err(|_| format!("expected an i64, got {}", n))?;
+            if f.fract() != 0.0 {
+                return Err(format!("expected an i64, got {}", n));
+            }
+            Ok(f as i64)
+        }),
+        _ => Err("expected an i64".to_string()),
+    }
+}
+
+fn bnd_dec_f64(v: &Json) -> Result<f64, String> {
+    match v {
+        Json::Num(n) => n.parse::<f64>().map_err(|_| format!("expected an f64, got {}", n)),
+        Json::Str(s) if s == "NaN" => Ok(f64::NAN),
+        Json::Str(s) if s == "Infinity" => Ok(f64::INFINITY),
+        Json::Str(s) if s == "-Infinity" => Ok(f64::NEG_INFINITY),
+        _ => Err("expected an f64".to_string()),
+    }
+}
+
+fn bnd_dec_string(v: &Json) -> Result<String, String> {
+    match v {
+        Json::Str(s) => Ok(s.clone()),
+        _ => Err("expected a string".to_string()),
+    }
+}
+
+fn bnd_dec_bytes(v: &Json) -> Result<Vec<u8>, String> {
+    let obj = v.as_object().ok_or("expected {\"bytes_base64\": ...}")?;
+    match obj.get("bytes_base64") {
+        Some(Json::Str(s)) => bnd_base64_decode(s),
+        _ => Err("expected {\"bytes_base64\": ...}".to_string()),
+    }
+}
+
+fn bnd_dec_list<T>(v: &Json, dec: impl Fn(&Json) -> Result<T, String>) -> Result<Vec<T>, String> {
+    match v {
+        Json::Array(items) => items.iter().enumerate().map(|(i, x)| dec(x).map_err(|e| format!("[{}]: {}", i, e))).collect(),
+        _ => Err("expected an array".to_string()),
+    }
+}
+
+fn bnd_dec_optional<T>(v: &Json, dec: impl Fn(&Json) -> Result<T, String>) -> Result<Option<T>, String> {
+    match v {
+        Json::Null => Ok(None),
+        _ => dec(v).map(Some),
+    }
+}
+
+fn bnd_enc_f64(v: f64) -> Json {
+    if v.is_nan() {
+        Json::Str("NaN".to_string())
+    } else if v == f64::INFINITY {
+        Json::Str("Infinity".to_string())
+    } else if v == f64::NEG_INFINITY {
+        Json::Str("-Infinity".to_string())
+    } else {
+        Json::Num(format!("{:?}", v))
+    }
+}
+
+fn bnd_enc_bytes(v: &[u8]) -> Json {
+    Json::Object(vec![("bytes_base64".to_string(), Json::Str(bnd_base64_encode(v)))])
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn bnd_base64_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn bnd_base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for c in s.bytes() {
+        if c == b'=' {
+            break;
+        }
+        let v = B64.iter().position(|&x| x == c).ok_or("bad base64")? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+fn bnd_canonical(v: &Json) -> String {
+    match v {
+        Json::Null => "null".to_string(),
+        Json::Bool(b) => b.to_string(),
+        Json::Num(n) => n.clone(),
+        Json::Str(s) => bnd_quote(s),
+        Json::Array(items) => format!("[{}]", items.iter().map(bnd_canonical).collect::<Vec<_>>().join(",")),
+        Json::Object(fields) => {
+            let mut sorted: Vec<&(String, Json)> = fields.iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            format!("{{{}}}", sorted.iter().map(|(k, v)| format!("{}:{}", bnd_quote(k), bnd_canonical(v))).collect::<Vec<_>>().join(","))
+        }
+    }
+}
+
+fn bnd_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn bnd_list_json(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                bnd_list_json(&path, out);
+            } else if path.extension().map(|e| e == "json").unwrap_or(false) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+#[test]
+fn conformance() {
+    let fixtures = std::env::var("BOUNDARIES_FIXTURES").unwrap_or_else(|_| format!("{}/__FIXTURES__", env!("CARGO_MANIFEST_DIR")));
+    let mut files = Vec::new();
+    bnd_list_json(std::path::Path::new(&fixtures), &mut files);
+    files.sort();
+    let (mut passed, mut failed, mut skipped, mut errors) = (0, 0, 0, 0);
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read fixture");
+        let cases = match bnd_parse_json(&text) {
+            Ok(Json::Array(cases)) => cases,
+            other => {
+                println!("ERROR {}: not a JSON array of cases ({:?})", file.display(), other.err());
+                errors += 1;
+                continue;
+            }
+        };
+        for (i, c) in cases.iter().enumerate() {
+            let obj = c.as_object().cloned().unwrap_or_default();
+            let fn_name = match obj.get("function") {
+                Some(Json::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let name = match obj.get("name") {
+                Some(Json::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let label = format!("{}#{} {} ({})", file.file_name().unwrap().to_string_lossy(), i, name, fn_name);
+            let args = match obj.get("args") {
+                Some(Json::Array(a)) => a.clone(),
+                _ => Vec::new(),
+            };
+            let outcome = match std::panic::catch_unwind(|| bnd_dispatch(&fn_name, &args)) {
+                Ok(o) => o,
+                Err(_) => Outcome::Error("trap (panic)".to_string()),
+            };
+            let expected_error = match obj.get("expected_error") {
+                Some(Json::Str(s)) => Some(s.clone()),
+                _ => None,
+            };
+            match outcome {
+                Outcome::Unknown => skipped += 1,
+                Outcome::Error(e) => {
+                    println!("ERROR {}: {}", label, e);
+                    errors += 1;
+                }
+                Outcome::Failure(msg) => match expected_error {
+                    Some(want) if want == msg => passed += 1,
+                    Some(want) => {
+                        println!("FAIL {}: expected error {:?}, got {:?}", label, want, msg);
+                        failed += 1;
+                    }
+                    None => {
+                        println!("FAIL {}: unexpected error {:?}", label, msg);
+                        failed += 1;
+                    }
+                },
+                Outcome::Result(got) => {
+                    if let Some(want) = expected_error {
+                        println!("FAIL {}: expected error {:?}, got {}", label, want, bnd_canonical(&got));
+                        failed += 1;
+                        continue;
+                    }
+                    match bnd_normalize(&fn_name, obj.get("expected").unwrap_or(&Json::Null)) {
+                        Ok(want) => {
+                            let (g, w) = (bnd_canonical(&got), bnd_canonical(&want));
+                            if g == w {
+                                passed += 1;
+                            } else {
+                                println!("FAIL {}:\n  expected {}\n  got      {}", label, w, g);
+                                failed += 1;
+                            }
+                        }
+                        Err(e) => {
+                            println!("ERROR {}: expected value does not decode: {}", label, e);
+                            errors += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("BOUNDARIES_RESULT {{\"target\":\"rust\",\"passed\":{},\"failed\":{},\"skipped\":{},\"errors\":{}}}", passed, failed, skipped, errors);
+    assert!(failed == 0 && errors == 0, "conformance failures");
+}
+`
+
+// assigns reports whether a block reassigns the named binding with '='.
+func assigns(stmts []ir.Stmt, name string) bool {
+	for _, s := range stmts {
+		switch s := s.(type) {
+		case *ir.AssignStmt:
+			if !s.Declare && s.Target == name {
+				return true
+			}
+		case *ir.IfStmt:
+			if assigns(s.Then, name) || assigns(s.Else, name) {
+				return true
+			}
+		case *ir.LoopStmt:
+			if assigns(s.Body, name) {
+				return true
+			}
+		case *ir.ForStmt:
+			if assigns(s.Body, name) {
+				return true
+			}
+		}
+	}
+	return false
+}

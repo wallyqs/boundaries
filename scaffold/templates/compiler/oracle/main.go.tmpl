@@ -1,0 +1,52 @@
+// The [[.Name]] extractor measures [[.OracleName]] and writes fixtures.
+//
+// It must never import the IR or a generated package.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// Case is one fixture in the IR's wire encoding: i64/f64 as numbers, strings
+// as strings, bytes as {"bytes_base64": ...}, lists as arrays, optionals as
+// null or the value, records as objects keyed by field.
+type Case struct {
+	Name          string  `json:"name"`
+	Function      string  `json:"function"`
+	Args          []any   `json:"args"`
+	Expected      any     `json:"expected,omitempty"`
+	ExpectedError *string `json:"expected_error,omitempty"`
+}
+
+func main() {
+	out := os.Getenv("BOUNDARIES_CONFORMANCE")
+	if out == "" {
+		out = filepath.Join("..", "..", "[[.Conformance]]")
+	}
+	var cases []Case
+	// Measure the oracle here. For example, for every input in a corpus:
+	//   cases = append(cases, Case{Name: "...", Function: "parse", Args: []any{input}, Expected: oracle.Parse(input)})
+	// Record the oracle's error text in ExpectedError when it fails.
+	if err := write(filepath.Join(out, "[[.Ident]].json"), cases); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Printf("wrote %d case(s)\n", len(cases))
+}
+
+func write(path string, cases []Case) error {
+	if cases == nil {
+		cases = []Case{}
+	}
+	data, err := json.MarshalIndent(cases, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}

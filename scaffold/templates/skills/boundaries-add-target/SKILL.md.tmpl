@@ -1,0 +1,24 @@
+---
+name: boundaries-add-target
+description: Add a new target language package to [[.Name]] - register it, scaffold it, implement its shell, make it pass the gate. Use when asked to add, support or port to another language.
+---
+
+# Add a target
+
+1. `boundaries target add <name>` registers it in `boundaries.json`.
+   Known targets: go, python, typescript, ruby, rust.
+2. `task compile` scaffolds the package's once-files (shell, metadata,
+   README) and emits its generated core. The shell lists every host
+   capability as an unimplemented stub.
+3. Implement the hosts in the shell. The shell may add idiomatic wrappers;
+   it must not decide anything the IR owns (no literals, defaults, limits or
+   policy).
+4. `task verify`. The provenance audit proves every Core function is defined
+   once inside the generated region and every host once in the shell; the
+   conformance runner replays every fixture.
+5. Add the target to every symbol's claims in `ir/contract.json`
+   (`boundaries contract sync` adds it as planned) and classify.
+6. Record the checkpoint with `task handoff`, naming what was executed.
+
+A target whose toolchain is not installed is skipped by `task verify` and
+must be run with `--require-toolchains` where the toolchain exists.

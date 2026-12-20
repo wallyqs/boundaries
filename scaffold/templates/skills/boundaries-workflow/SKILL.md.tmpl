@@ -1,0 +1,49 @@
+---
+name: boundaries-workflow
+description: The [[.Name]] development loop - measure the oracle, transcribe behaviour into the IR, compile the packages, run the gate, record the checkpoint. Use when asked to work on this project, to add or fix behaviour, to run or interpret `task verify`, or when unsure where to start.
+---
+
+# [[.Name]] workflow
+
+This project learns the behaviour of [[.OracleName]] into an IR and compiles
+it into [[range $i, $t := .Targets]][[if $i]], [[end]][[$t]][[end]] packages. The oracle under
+`[[.OraclePath]]` is read-only; fixtures measured from it are the truth;
+`task verify` is the gate. Work in this order and never skip a step.
+
+## Start
+
+1. Read `HANDOFF.md`, then `[[.Spec]]/rules.md`.
+2. Run `boundaries status`. It reports the oracle pin, the IR, fixture
+   coverage, the contract and each package separately. Note which claims are
+   missing before changing anything.
+
+## The loop
+
+1. **Measure.** Add inputs to `compiler/oracle/` and run `task oracle`. Read
+   the fixtures it produced; they are what the IR must reproduce. Never write
+   an expected value by hand.
+2. **Transcribe.** Write the function in `ir/*.bir` by transcribing the
+   oracle's control flow, not restructuring it. Name the oracle in
+   `attributes { oracle = "..." }`. `boundaries ir ops` lists the operations;
+   `boundaries ir explain <symbol>` summarises existing symbols. For a symbol
+   with fixtures, `boundaries learn --symbol <ID>` runs this step with a
+   model and the gate as its repair loop; review its transcript under
+   `.boundaries/learn/`.
+3. **Check.** `task check` until clean. The checker names the line; fix the
+   IR, not the message.
+4. **Compile.** `task compile`. Only shells (`shell.*`) are yours to edit.
+5. **Verify.** `task verify`. Every target replays every fixture. A failure
+   in one target and not another is a lowering question: compare the
+   generated cores before touching the IR.
+6. **Classify.** Mark the symbol in `ir/contract.json` as implemented with
+   its `@binding`, and run `task contract`. Add the decision to
+   `ir/ownership.json` under `shared`, naming the IR functions and the
+   fixtures that measure it; `task verify` checks every target reaches them.
+7. **Record.** `task handoff -- --title "<what landed>"`, fill in the entry,
+   and update the checkpoint section of `HANDOFF.md`.
+
+## Report
+
+Report executed coverage, skipped targets and remaining gaps separately from
+declarations of support. "verify passed with rust skipped" is the honest
+sentence; "all targets pass" is not.

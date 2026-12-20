@@ -1,0 +1,26 @@
+---
+name: boundaries-handoff
+description: Record a [[.Name]] checkpoint - what landed, what verify executed, what is next. Use at the end of a work session, before stopping, or when asked to write up state for the next session.
+---
+
+# Handoff
+
+1. Run `task verify` and `boundaries status` one last time on the final
+   sources.
+2. `task handoff -- --title "<what landed>"` creates
+   `docs/history/<date>-<title>.md`, links it from `docs/HISTORY.md` and
+   appends the checkpoint's measurements to `docs/history/progress.jsonl`
+   (fixtures, contract, ownership ledger, IR/shell balance per target).
+   Quote the balance from `task balance` in the entry when it moved.
+   Fill in:
+   - **What changed**: symbols added or changed, fixtures added, shells
+     touched.
+   - **Validation**: what `task verify` executed per target and what it
+     skipped, with the case counts it printed. A skipped toolchain is not a
+     pass.
+   - **Open**: gaps, traps found, the next step.
+3. Update the "Current checkpoint", "Validation" and "Resume work" sections
+   of `HANDOFF.md` so the next session starts from them, and keep "Traps and
+   commands" current.
+4. Report executed coverage, source freshness and remaining gaps separately
+   from declarations of support.

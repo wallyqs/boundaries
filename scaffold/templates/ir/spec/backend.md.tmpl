@@ -1,0 +1,44 @@
+# Generated packages
+
+`boundaries compile` emits one package per target under `packages/`. Each
+contains a generated core, a conformance dispatcher and runner, manifests,
+and once-scaffolded files the project owns.
+
+| Target | Generated core | Shell (yours) | Conformance |
+| --- | --- | --- | --- |
+| go | `core_gen.go` | `shell.go`, `go.mod` | `go test -run TestConformance` |
+| python | `<ident>/core_gen.py` | `<ident>/shell.py`, `__init__.py`, `pyproject.toml` | `python3 conformance.py` |
+| typescript | `src/core_gen.ts` | `src/shell.ts`, `src/mod.ts`, `package.json` | `node conformance.ts` |
+| ruby | `lib/<ident>/core_gen.rb` | `lib/<ident>/shell.rb`, `lib/<ident>.rb`, gemspec | `ruby conformance.rb` |
+| rust | `src/core_gen.rs` | `src/shell.rs`, `src/lib.rs`, `Cargo.toml` | `cargo test --test conformance` |
+
+## What every package contains
+
+- The generated core between `boundaries:generated begin` and `end` markers:
+  records, functions, the error type and the runtime primitives the lowering
+  uses. Never edit it.
+- `boundaries-capabilities.json`: the public surface by IR name and target
+  binding, with each function's oracle.
+- `boundaries-provenance.json`: the generated files, the digest of the
+  generated region, and every symbol it defines. `boundaries audit` checks
+  the package against it.
+- `API.md`: the public functions in the target's spelling with the oracle
+  each reproduces.
+- A shell that implements the host capabilities and may add idiomatic
+  wrappers. It must not decide anything the IR owns.
+
+## Target idiom
+
+Semantic parity does not mean one spelling everywhere. Go exports
+`PascalCase` and returns `error`; Python and Ruby keep `snake_case` and
+raise; TypeScript uses `camelCase` and throws; Rust returns `Result`. Records
+are Go structs, frozen dataclasses, readonly interfaces, `Data` classes and
+derived structs. Wrappers that make a package feel native belong in the
+shell.
+
+## Adding a target
+
+`boundaries target add <name>` registers it in `[[.Name]]`'s manifest;
+`boundaries compile` scaffolds its once-files and emits its core. The shell
+then implements every host capability (the audit lists the missing ones) and
+`task verify` replays the fixtures through it.

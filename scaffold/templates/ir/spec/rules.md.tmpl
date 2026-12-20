@@ -1,0 +1,84 @@
+# [[.Name]] compiler rules
+
+These rules keep the project pointed at its goal: generate native packages
+equivalent to [[.OracleName]] from one description of its behaviour.
+
+## Product rule
+
+The IR describes the library, not one-off user programs. A generated package
+should feel like a native library for its language while preserving the same
+observable behaviour through shared fixtures.
+
+## Source of truth
+
+- `[[.OraclePath]]` is the behavioural oracle. It is never compiled into a
+  package, never vendored, and never modified to serve the compiler.
+- The extractor under `compiler/oracle/` may run the oracle and write
+  fixtures. It must not import anything from `ir/` or `packages/`, so a
+  fixture can never record the IR's own behaviour.
+- The `.bir` modules, the specs in `[[.Spec]]/` and the fixtures in
+  `[[.Conformance]]/` are the source of truth for the generated packages.
+- Everything under `packages/` is a build artifact except the shell files the
+  compiler scaffolds once. Do not edit generated output; edit the IR and
+  recompile.
+
+## Oracle-first semantics
+
+A behaviour must be pinned by an oracle-measured fixture before it is encoded
+in the IR. A fixture records what the oracle does, not what the IR does. When
+the two disagree, the IR is wrong until a spec note says otherwise and
+explains why.
+
+## Core-owned versus shell-owned
+
+Core owns deterministic semantics: parsing, validation, framing, encoding,
+state transitions, policy. Shells own runtime integration: idiomatic public
+wrappers, IO, clocks, randomness, scheduling, callback invocation, packaging.
+If a rule affects observable behaviour across languages, it belongs in the IR.
+If it touches the host runtime, it belongs in a host capability the IR
+declares and the shell implements.
+
+## No semantic escapes
+
+A shell must not decide anything the IR owns. A protocol literal, a default,
+a limit or a policy in a shell is a parity bug: it would exist once per
+language again. The provenance audit fails the build for a hand-written
+shadow of a Core function.
+
+## String model
+
+Core strings are sequences of Unicode scalar values; `core.length`,
+`core.slice` and `core.codepoint_at` index code points. An oracle that works
+on bytes is transcribed through `core.utf8` and `core.byte_at`. Lone
+surrogates are outside the contract.
+
+## Verification rule
+
+`task verify` is the product gate. It validates the IR, requires a fixture
+for every public function, compares the checked-in packages with a fresh
+compile, audits provenance, replays every fixture through every target whose
+toolchain is installed, checks the contract and the oracle pin. A missing
+toolchain is reported as a skip; CI runs with `--require-toolchains`.
+
+## Provenance rule
+
+Fixtures prove behaviour; provenance proves where it comes from. Every Core
+function is defined exactly once, inside the generated region of the
+generated core, and nowhere else. Every host capability is defined exactly
+once, in the shell.
+
+## Traceability rule
+
+Every function carries `oracle = "<source>:<symbol>"` naming the oracle code
+it reproduces, so a reviewer can diff the IR against the oracle. Fixtures are
+small, named after the behaviour they pin, and sorted for deterministic
+diffs.
+
+## LLM authoring profile
+
+Most IR maintenance is expected to be done by coding agents, whether through
+the skills under `.claude/skills/` or through `boundaries learn`. The syntax
+is optimised, in this order, for validation quality, context density and
+hallucination resistance: operands are bindings or literals, never nested;
+one operation has one spelling; declare (`:=`) and mutate (`=`) are distinct;
+and the checker names the line and suggests the nearest symbol.

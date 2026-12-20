@@ -1,0 +1,11 @@
+# [[.Name]] milestones
+
+This tracker records acceptance gates, not dates. An implemented subset or a
+green regression suite does not close a milestone; `task verify` executed on
+every target, with the contract classified, does.
+
+| ID | Milestone | Exit criterion | Status |
+| --- | --- | --- | --- |
+| M0 | Harness | `task verify` passes on an empty IR with the oracle pinned | open |
+| M1 | First behaviour | one public function measured, transcribed and replayed on every target | open |
+| M2 | Contract | every oracle symbol classified; no `planned` left unexplained | open |

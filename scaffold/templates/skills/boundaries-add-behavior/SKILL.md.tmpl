@@ -1,0 +1,53 @@
+---
+name: boundaries-add-behavior
+description: Add one behaviour of [[.OracleName]] to [[.Name]] - measure it, transcribe it into BoundariesIR, compile, verify, classify. Use when asked to implement, port, transcribe or support a specific function, symbol or feature of the oracle.
+---
+
+# Add a behaviour
+
+## 1. Find it in the oracle
+
+Locate the symbol in `[[.OraclePath]]` and read its implementation and its
+tests. `ir/contract.json` lists every public symbol with its source file and
+line; `boundaries contract sync` refreshes it.
+
+## 2. Measure it
+
+Add the inputs to the extractor under `compiler/oracle/`: the oracle's own
+test inputs first, then boundaries and generated edge cases (empty, astral
+characters, invalid encodings, every branch). Run `task oracle` and read the
+fixture file. If the oracle fails on an input, the fixture carries
+`expected_error` with its exact message.
+
+## 3. Transcribe it
+
+Write `func @<name>` in the module that owns the behaviour (see
+`[[.Spec]]/dialects.md`). Rules that matter:
+
+- Transcribe the oracle's control flow. Keep its variable names where they
+  help a reviewer diff the IR against the source.
+- Operands are bindings or literals, never nested expressions.
+- `:=` declares, `=` mutates. Parameters are read-only; copy a list with
+  `core.copy` before mutating it.
+- The oracle's byte-level code goes through `core.utf8` and `core.byte_at`;
+  code-point code through `core.codepoint_at` and `core.slice`.
+- A failing path is `core.fail` with the exact message the fixture expects,
+  and the function declares `throws`.
+- `attributes { oracle = "<file or package>:<symbol>" }` is required.
+
+`boundaries learn --symbol <ID>` does this step with a model when fixtures
+exist; keep the transcript it writes with the review.
+
+## 4. Check, compile, verify
+
+```sh
+task check && task compile && task verify
+```
+
+A conformance failure names the case, the expected value and the result per
+target. Fix the IR; never adjust a fixture to make a target pass.
+
+## 5. Classify and record
+
+Set the symbol's claim to `implemented` with `"binding": "@<name>"` for
+every target that compiles it, run `task contract`, then `task handoff`.

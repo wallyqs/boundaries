@@ -1,0 +1,34 @@
+---
+name: boundaries-move-to-ir
+description: Move a decision a [[.Name]] shell makes natively into the IR, so every target shares it. Use when `task balance` lists shell logic, when the same logic is written in several shells, or when asked to shrink the shells.
+---
+
+# Move a shell decision into the IR
+
+A shell implements host capabilities (IO, clocks, storage, scheduling) and
+idiomatic wrappers. Everything else it decides is either already recorded
+under `remaining` in `ir/ownership.json`, with the reason it stays native, or
+should move into the IR.
+
+1. **Pick.** `task balance` ranks shell functions by decisions times the
+   targets that re-implement them. Prefer pure decisions (classification,
+   validation, parsing, field selection). A function marked DIVERGENT has
+   different decision counts across shells: the shells likely disagree, so
+   the oracle, not any one shell, decides what is right. Mutable state,
+   scheduling and effects stay in the shell, behind a host if the IR needs
+   them.
+2. **Find it in the oracle.** Name the oracle code that makes the same
+   decision. If the oracle does not make it, it is not this project's
+   behaviour to transcribe: record it under `remaining` and stop.
+3. **Measure.** Add inputs that exercise the decision to the extractor and
+   run `task oracle`. Never derive fixtures from a shell.
+4. **Transcribe and verify.** Follow the workflow skill: transcribe, `task
+   check`, `task compile`, `task verify` on every target.
+5. **Switch the shells.** Replace the native logic in every shell with a
+   call to the generated core. Keep only the adaptation the language needs.
+6. **Record.** Move the entry from `remaining` to `shared` in
+   `ir/ownership.json`, naming the IR functions and the fixtures as
+   evidence. `task verify` checks every target reaches the functions, and
+   `task balance` should show the shells' decisions fall.
+7. **Report** the balance before and after, the fixtures added, and any
+   target whose shell still decides natively and why.

@@ -1,0 +1,70 @@
+# [[.Name]]
+
+[[.Name]] compiles the behaviour of [[.OracleName]] into native packages.
+The behaviour is written once, in a typed intermediate representation
+(BoundariesIR, under `ir/`), and compiled into [[range $i, $t := .Targets]][[if $i]], [[end]]`[[$t]]`[[end]].
+The reference implementation, [[.OracleName]] under `[[.OraclePath]]`, is the oracle:
+every generated package is measured against it, never against another
+generated package.
+
+## Start the worker
+
+With an oracle repository configured and a terminal build of Boundaries,
+run `boundaries code` here. It pins the checkout and discovers operations.
+Type `show model` to check the provider and `show milestones` for progress.
+Model-assisted synthesis needs provider credentials.
+
+Use `boundaries code --no-start` to set up the worker first. In the
+terminal, `/config fireworks` saves Fireworks environment references in
+`.boundaries/config`. Use `/config` to inspect the defaults,
+`/config set effort auto` to adjust them, and `/resume` to begin.
+
+Measurement executes code locally. Review the pinned checkout and driver
+before typing `allow measurement`. Use `decline measurement` to pause or
+`/measurement` to reconsider. The decision is local to the pin. Leave
+the terminal open while the worker learns and verifies supported operations.
+If there is no matching measurement adapter, it saves the discovery plan
+and reports what is missing.
+
+## Why compile
+
+Hand-written ports drift. Each one re-decides what the reference does and the
+answers differ by language and by author. Here one decision has one source:
+
+- **One decision, one source.** A behaviour is written once in `ir/` and every
+  package is generated from it, so a fix lands in all of them in one commit.
+- **Expected behaviour comes from the oracle itself.** Fixtures under
+  `[[.Conformance]]` are recorded by running the unmodified oracle, never
+  written by hand, and replayed against every generated package.
+- **Claims are inventoried.** `ir/contract.json` lists every public oracle
+  symbol and classifies it per target as implemented, unsupported (with a
+  reviewed reason) or planned. Nothing is silently missing.
+- **Provenance is audited.** Every Core function is defined exactly once,
+  inside the generated region of each package, and nowhere else.
+
+## Layout
+
+```
+[[.OraclePath]]/          the read-only oracle (a checkout; never edited, never imported)
+compiler/oracle/       the extractor: runs the oracle, writes fixtures, reads no IR
+ir/                    the IR modules (*.bir), one per dialect of behaviour
+ir/spec/               the contract: rules, Core IR, oracle, backends, dialects
+[[.Conformance]]/        fixtures measured from the oracle (generated, never edited)
+ir/oracle.json         which oracle the fixtures were measured from
+ir/contract.json       the oracle's public surface and every target's claim
+packages/<target>/     generated packages: a generated core plus a hand-written shell
+docs/                  milestones, plan and the dated history behind HANDOFF.md
+```
+
+## Workflow
+
+```sh
+task oracle            # measure the oracle into [[.Conformance]]/ and pin it
+task check             # validate the IR
+task compile           # emit packages/
+task verify            # the gate: fixtures, drift, provenance, conformance, contract, pin
+task status            # every claim, reported separately
+task --list            # everything else
+```
+
+Start with [`AGENTS.md`](AGENTS.md) and then [`HANDOFF.md`](HANDOFF.md).

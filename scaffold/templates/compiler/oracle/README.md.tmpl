@@ -1,0 +1,16 @@
+# Oracle extractor
+
+This program runs [[.OracleName]] and writes fixtures under
+`[[.Conformance]]/`. It is the only code that executes the oracle and it
+never reads the IR or a generated package, so a fixture can only ever be a
+measurement.
+
+`boundaries oracle measure` runs it from this directory with:
+
+- `BOUNDARIES_ORACLE`: the checkout at `[[.OraclePath]]`
+- `BOUNDARIES_CONFORMANCE`: the fixtures directory
+
+The stub in `main.go` writes an empty suite. Replace its corpus with the
+inputs you want measured (the oracle's own tests are the best source) and
+call the oracle for each one. Keep every case deterministic and name it after
+the behaviour it pins.

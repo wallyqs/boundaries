@@ -1,0 +1,78 @@
+# BoundariesIR
+
+The IR is a set of typed functions whose bodies are a small structured
+imperative language with lexically scoped mutable bindings. The MLIR-like
+spelling is a costume: there is no SSA, no nested expression and no implicit
+lookup, which is what makes a body transcribable from the oracle's control
+flow and checkable line by line.
+
+## Declarations
+
+```
+module @name version "1" {
+  import @other from "other.bir"
+  record @Name attributes { oracle = "..." } { field: T, ... }
+  host @name(%p: T, ...) -> R [throws] attributes { effect = "clock", doc = "..." }
+  func @name(%p: T, ...) -> R [throws] attributes { oracle = "<source>:<symbol>", targets = "go,python", public = false, doc = "..." } {
+    ...
+  }
+}
+```
+
+- `record` is an immutable product type; constructed positionally with
+  `core.record @Name (...)`, read with `core.field (%r, "name")`.
+- `host` declares a capability the shell of every target implements. The IR
+  calls it with `core.call`; the shell owns what it does.
+- `func` carries `oracle` provenance (required) and may be restricted to
+  `targets`; `public = false` keeps it out of the package's API and the
+  conformance dispatch.
+
+## Types
+
+`bool`, `i64`, `f64`, `string`, `bytes`, `list<T>`, `optional<T>` (T not
+itself optional) and named records. Strings are code-point sequences. i64
+arithmetic must not overflow, and because TypeScript holds i64 in a double,
+must stay within ±2^53.
+
+## Statements
+
+```
+%x := <expr> : T         declare (the ascription is optional unless the
+                         operation cannot infer it: core.list, core.none)
+%x = <expr>              mutate an existing binding of the same type
+core.if %c { } else { }
+core.loop { }            exited by core.break; core.continue restarts it
+core.for %item, %index in %list { }
+core.return %v
+core.fail %message       the function must declare throws
+core.push %list, %v      the list must be fresh (see below)
+core.set %list, %i, %v
+```
+
+Every path ends in `core.return` or `core.fail`. A binding is read at least
+once, never shadowed, and never a parameter's name.
+
+## Mutation and aliasing
+
+Parameters are read-only. A list may be mutated only while it is fresh:
+produced by `core.list`, `core.copy`, `core.concat`, `core.slice` or
+`core.split` and not since passed to a call, stored in a record, list or
+optional, returned, or selected. This keeps aliasing unobservable in every
+target, so a shallow copy in Go and a deep clone in Rust behave the same.
+
+## Errors
+
+A function that can fail declares `throws`; `core.fail` raises the error with
+a message, and a call to a throwing function propagates it. Go returns
+`(T, error)`, Rust `Result<T, Error>`, the others raise. Out-of-range indexes,
+unwrapping an absent value and division by zero are traps: programming
+errors that never happen on measured inputs.
+
+## Checker
+
+`boundaries ir check` enforces all of the above plus operand typing, arity,
+provenance attributes, record/function name collisions, and target
+restrictions on calls. `--strict` adds advisory findings. Errors name the
+file and line and suggest the nearest symbol.
+
+[[.OpReference]]

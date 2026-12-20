@@ -1,0 +1,16 @@
+// [[.Name]]: the behaviour of [[.OracleName]], transcribed into BoundariesIR.
+//
+// Every function names the oracle code it reproduces and is held to the
+// fixtures measured from that code under [[.Conformance]]/. Split behaviour
+// into one module per dialect as it grows: `import @[[.Ident]].parser from "parser.bir"`.
+//
+// Syntax: `boundaries ir ops` lists the operations; [[.Spec]]/core-ir.md is the
+// language. An example, to delete once real behaviour lands:
+//
+//   func @greeting(%name: string) -> string attributes { oracle = "[[.OracleName]]:Greeting" } {
+//     %prefix := core.literal "hello, "
+//     %out := core.concat (%prefix, %name)
+//     core.return %out
+//   }
+module @[[.Ident]] version "1" {
+}

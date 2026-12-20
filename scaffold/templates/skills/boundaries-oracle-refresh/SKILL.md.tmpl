@@ -1,0 +1,46 @@
+---
+name: boundaries-oracle-refresh
+description: Refresh the [[.OracleName]] checkout, audit upstream changes since the pinned commit, re-measure fixtures, and classify what moved. Use for oracle upgrades, "what changed upstream" questions, and parity or backport work.
+---
+
+# Refresh the oracle
+
+Audit incrementally from the pinned commit. Port behaviour through the IR;
+never cherry-pick the oracle's implementation into a shell.
+
+## 1. Establish the range
+
+```sh
+boundaries oracle status   # pinned commit and digest vs the checkout
+boundaries oracle fetch    # upstream commits the checkout is behind
+```
+
+The pin in `ir/oracle.json` is BASE; the fetched upstream head is HEAD. If
+the range is empty, say so and stop.
+
+## 2. Classify each change
+
+Read every non-merge commit in the range that touches the oracle's
+behaviour. Group preparatory commits with the one that makes behaviour
+visible. Classify each group:
+
+- **Backport now**: a correctness or compatibility change the IR must
+  follow.
+- **Conditional**: valuable but needs a missing subsystem.
+- **Already present**: equivalent behaviour exists; cite the IR symbol.
+- **Not applicable**: build, packaging or language-only mechanics.
+
+Verify "already present" claims against the IR, not the commit message.
+
+## 3. Move the pin
+
+Advance the checkout only when asked (`git -C [[.OraclePath]] checkout <ref>`),
+then `task oracle` to re-measure. The fixture diff is the upstream behaviour
+change: review it as one. `task verify` shows which IR functions no longer
+match; transcribe the new behaviour, never edit the fixtures.
+
+## 4. Record
+
+Write the audit under `docs/history/` via `task handoff`: base and head
+commits, the groups and their classification, what was ported, what is
+pending. `boundaries contract sync` picks up new or removed symbols.

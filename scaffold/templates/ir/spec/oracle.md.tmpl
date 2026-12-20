@@ -1,0 +1,61 @@
+# [[.OracleName]] as oracle
+
+`[[.OraclePath]]` is a read-only reference checkout. It defines correctness.
+
+## Rules
+
+- Never modify the oracle to make extraction easier. If a behaviour is not
+  observable through its public surface, it is not yet fixture-able, and the
+  IR must not guess at it.
+- The extractor lives under `compiler/oracle/` and runs the oracle. It writes
+  JSON into `[[.Conformance]]/`. It must not import anything from `ir/` or
+  `packages/`.
+- Fixtures are regenerated, never hand-edited. A hand-written expectation is a
+  guess about the oracle; a generated one is a measurement of it.
+- Every fixture is deterministic: no clocks, no environment, no randomness
+  without a fixed seed.
+- `ir/oracle.json` records which checkout the fixtures were measured from:
+  commit, dirtiness, content digest, measurement time and toolchains. A
+  measurement from a different checkout moves fixtures; that diff is the
+  upstream behaviour change and is reviewed as one.
+
+## Running
+
+```sh
+boundaries oracle add       # clone [[.OracleRepo]] into [[.OraclePath]]
+boundaries oracle measure   # run the extractor, validate the fixtures, pin
+boundaries oracle status    # drift between the checkout and the pin
+boundaries oracle fetch     # upstream commits the checkout is behind
+```
+
+The extractor receives `BOUNDARIES_ORACLE` (the checkout) and
+`BOUNDARIES_CONFORMANCE` (where fixtures go) in its environment.
+
+## Fixture format
+
+One JSON array per suite file, each case a call to one public IR function:
+
+```json
+[
+  {"name": "two-tokens", "function": "tokenize", "args": ["a.b"], "expected": ["a", "b"]},
+  {"name": "empty", "function": "parse", "args": [""], "expected_error": "empty subject"}
+]
+```
+
+- `function` names the IR function; the runner dispatches it. A case for a
+  function the IR does not have, or that is private, fails validation.
+- `args` are the arguments in the IR's wire encoding: `i64` and `f64` as
+  numbers (`"NaN"`, `"Infinity"`, `"-Infinity"` as strings), `string` as a
+  string, `bytes` as `{"bytes_base64": "..."}`, `list<T>` as an array,
+  `optional<T>` as `null` or the value, a record as an object keyed by field.
+- `expected` is the oracle's result in the same encoding; `expected_error`
+  replaces it when the oracle fails, and carries the exact message the IR
+  must `core.fail` with.
+
+## Corpus sources
+
+Draw inputs, in this order of preference, from the oracle's own tests, from
+the behaviours its documentation describes, and from generated edge cases:
+empty inputs, boundaries, astral-plane characters, invalid encodings, every
+branch of the oracle's implementation. When a Core body has a path no
+fixture reaches, add the fixture or delete the path.

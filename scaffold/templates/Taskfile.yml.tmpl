@@ -1,0 +1,135 @@
+# [[.Name]] build. Every task delegates to the boundaries harness; see
+# `boundaries help` for the commands behind them.
+version: '3'
+
+vars:
+  BOUNDARIES: '{{.BOUNDARIES | default "boundaries"}}'
+
+tasks:
+  default:
+    desc: Check the IR, compile the packages and run the gate
+    cmds:
+      - task: check
+      - task: compile
+      - task: verify
+
+  plan:
+    desc: Discover the next [[.Name]] work without running the oracle or a model
+    cmds:
+      - '{{.BOUNDARIES}} work --phase discovery --model= {{.CLI_ARGS}}'
+
+  work:
+    desc: Run the work loop - discover, measure, transcribe and verify - e.g. task work -- --rounds 1
+    cmds:
+      - |
+        if [ -r .env ]; then set -a; . ./.env; set +a; fi
+        {{.BOUNDARIES}} work {{.CLI_ARGS}}
+
+  code:
+    desc: Open the terminal frontend for work and steering
+    interactive: true
+    cmds:
+      - |
+        if [ -r .env ]; then set -a; . ./.env; set +a; fi
+        {{.BOUNDARIES}} code {{.CLI_ARGS}}
+
+  steer:
+    desc: Send steering to the saved work goal
+    cmds:
+      - '{{.BOUNDARIES}} work steer {{.CLI_ARGS}}'
+
+  oracle:
+    desc: Run the extractor against the pinned oracle, regenerate fixtures and pin the checkout
+    cmds:
+      - '{{.BOUNDARIES}} oracle measure'
+
+  oracle:add:
+    desc: Clone the oracle under [[.OraclePath]] and pin it
+    cmds:
+      - '{{.BOUNDARIES}} oracle add'
+
+  oracle:status:
+    desc: Compare the oracle checkout with the pin the fixtures were measured from
+    cmds:
+      - '{{.BOUNDARIES}} oracle status'
+
+  contract:
+    desc: Check every oracle symbol's classification against the IR
+    cmds:
+      - '{{.BOUNDARIES}} contract check'
+
+  ownership:
+    desc: Check the decision ownership ledger against the IR and the shells
+    cmds:
+      - '{{.BOUNDARIES}} ownership check'
+
+  balance:
+    desc: Measure IR against shell decisions and rank shell logic to move into the IR
+    cmds:
+      - '{{.BOUNDARIES}} balance {{.CLI_ARGS}}'
+
+  contract:sync:
+    desc: Merge a fresh oracle inventory into the reviewed contract
+    cmds:
+      - '{{.BOUNDARIES}} contract sync'
+
+  check:
+    desc: Validate the IR, with advisory findings
+    cmds:
+      - '{{.BOUNDARIES}} ir check --strict'
+      - '{{.BOUNDARIES}} ir fmt --check'
+
+  fmt:
+    desc: Rewrite the IR in canonical form
+    cmds:
+      - '{{.BOUNDARIES}} ir fmt'
+
+  explain:
+    desc: Print a low-token summary of a symbol, e.g. task explain -- parse
+    cmds:
+      - '{{.BOUNDARIES}} ir explain {{.CLI_ARGS}}'
+
+  compile:
+    desc: Emit packages/ from the IR
+    cmds:
+      - '{{.BOUNDARIES}} compile'
+
+  compile:check:
+    desc: Fail if the checked-in packages differ from a fresh compile
+    cmds:
+      - '{{.BOUNDARIES}} compile --check'
+
+  conformance:
+    desc: Replay every fixture through every generated package
+    cmds:
+      - '{{.BOUNDARIES}} conformance'
+
+  audit:
+    desc: Prove every Core function is defined once, inside the generated region
+    cmds:
+      - '{{.BOUNDARIES}} audit provenance'
+
+  verify:
+    desc: The gate - fixtures, drift, provenance, conformance, contract and oracle pin
+    cmds:
+      - '{{.BOUNDARIES}} verify'
+
+  verify:ci:
+    desc: The gate with every toolchain required
+    cmds:
+      - '{{.BOUNDARIES}} verify --require-toolchains'
+
+  status:
+    desc: Report every claim separately
+    cmds:
+      - '{{.BOUNDARIES}} status'
+
+  learn:
+    desc: Drive a model to transcribe a planned oracle symbol, e.g. task learn -- --symbol Parse
+    cmds:
+      - '{{.BOUNDARIES}} learn {{.CLI_ARGS}}'
+
+  handoff:
+    desc: Start a dated checkpoint under docs/history/, e.g. task handoff -- --title "parser landed"
+    cmds:
+      - '{{.BOUNDARIES}} handoff {{.CLI_ARGS}}'

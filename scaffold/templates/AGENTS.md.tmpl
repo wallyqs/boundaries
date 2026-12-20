@@ -1,0 +1,67 @@
+# [[.Name]] repository guide
+
+Keep this file short. It is the entry point, not a manual. The contract lives in
+`[[.Spec]]/`.
+
+## What this repo is
+
+One IR describing the behaviour of [[.OracleName]], compiled into
+[[range $i, $t := .Targets]][[if $i]], [[end]][[$t]][[end]] packages by `boundaries`.
+`[[.OraclePath]]` is the oracle and is read-only. Everything under `packages/`
+is generated except the shell files the compiler scaffolded once.
+
+## Read first
+
+If you are picking this project up, start with `HANDOFF.md`: current state, the
+next task, and the traps. `docs/HISTORY.md` is the record behind it. Then:
+
+- `[[.Spec]]/rules.md` - ownership, oracle-first semantics, the intrinsic boundary
+- `[[.Spec]]/core-ir.md` - the IR language and what the checker enforces
+- `[[.Spec]]/oracle.md` - how fixtures are measured, never written by hand
+- `[[.Spec]]/backend.md` - what a generated package must contain
+- `[[.Spec]]/dialects.md` - the plan of record: which module owns what
+
+## Rules that are easy to get wrong
+
+- Do not edit generated files under `packages/`. Change `ir/` and run
+  `task compile`. The shell files (`shell.*`) are yours; the rest is not.
+- Do not edit `[[.OraclePath]]`. If a behaviour is not observable through the
+  oracle's public surface, it is not fixture-able yet.
+- Do not hand-write an expected value in `[[.Conformance]]/`. Add the input to
+  the extractor under `compiler/oracle/` and run `task oracle`.
+- Every function carries `oracle = "<source>:<symbol>"`. The checker rejects
+  one without it.
+- A public function with no fixture fails `task verify`. Measure first.
+- `task verify` is the gate. Report what it executed and what it skipped
+  separately; a skipped toolchain is not a pass.
+
+## Adding behaviour
+
+1. Add inputs to the extractor, run `task oracle`, and read the fixtures it
+   produced.
+2. Transcribe the oracle's control flow into `ir/*.bir`, not a restructuring
+   of it. `boundaries ir ops` lists the operations; `boundaries ir explain`
+   summarises a symbol without reading its body.
+3. `task check` until clean, then `task compile`, then `task verify`.
+4. Classify the symbol in `ir/contract.json` and run `task contract`.
+5. Record the decision in `ir/ownership.json`: `shared` with the IR
+   functions that make it, or `remaining` with the shell code that still
+   does and why. A shell implements host capabilities and idioms; any other
+   decision it makes belongs in the IR or in `remaining`. `task balance`
+   names shell decisions the ledger does not list.
+
+`boundaries learn` drives a model through steps 2 and 3 for a symbol that has
+fixtures, with `task check` and the conformance runners as its repair loop;
+its transcripts land under `.boundaries/learn/` for review.
+
+## Commands
+
+```sh
+task oracle          # measure the oracle, regenerate fixtures, pin the checkout
+task check           # validate the IR
+task compile         # emit packages
+task verify          # the gate
+task status          # parity, fixtures, contract, ownership, balance and package reports
+task balance         # IR against shell decisions; shell logic to move into the IR
+task handoff         # start a dated checkpoint under docs/history/
+```

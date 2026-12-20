@@ -1,0 +1,18 @@
+# Dialects: the plan of record
+
+One module per area of behaviour, each owning the decisions below and
+nothing else. Add a row when a module lands; `boundaries ir explain` shows
+what a symbol owns and who calls it.
+
+| Module | Owns | Oracle source | Status |
+| --- | --- | --- | --- |
+| `[[.IRRoot]]` | (first behaviour goes here) | [[.OracleName]] | planned |
+
+## Ownership rules
+
+- A decision that affects observable behaviour across languages lives in one
+  module, named for the behaviour, with the oracle it reproduces.
+- A host capability is declared once and implemented in every shell. The IR
+  decides when it is called and what is done with the result.
+- Transitional decisions still made in a shell are listed here with the
+  evidence that keeps them honest, until they move into the IR.

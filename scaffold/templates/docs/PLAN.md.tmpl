@@ -1,0 +1,21 @@
+# Plan
+
+Companion to `README.md` (what and why) and `HANDOFF.md` (where things
+stand). This file answers one question: what stands between [[.Name]] and
+something a user can run, and in which order.
+
+## Stages
+
+| Stage | Deliverable | Needs cross-language exactness? |
+| --- | --- | --- |
+| A | The pure core: parsing, validation, encoding, decisions | yes; this is what the IR is for |
+| B | Host capabilities: IO, clocks, randomness behind declared hosts | no; shells may differ in mechanism |
+| C | Idiomatic shells and packaging | no |
+
+Ship stage A first: it is the only stage that needs an IR, the smallest slice
+with a measurable contract, and the one the oracle's own tests cover.
+
+## Open questions
+
+1. Which oracle symbols are the first slice, and which fixtures pin them?
+2. What stays in the shells, and what is the evidence that it may?
