@@ -36,6 +36,39 @@ are Go structs, frozen dataclasses, readonly interfaces, `Data` classes and
 derived structs. Wrappers that make a package feel native belong in the
 shell.
 
+## Public namespaces
+
+A function with `namespace = "wire"` retains its IR name in fixtures.
+For example, a public `@send_packet` is `wire.SendPacket` in Go,
+`wire.send_packet` in Python, `Wire.send_packet` under the Ruby module,
+`wire::send_packet` in Rust and `wire.sendPacket` in TypeScript. See
+[the visibility rules](core-ir.md#public-records-and-namespaces) for the
+placement of record types.
+
+The compiler writes the generated exports. It scaffolds package entry
+points and shells once. When adding the first namespace to an existing
+package, review the following files.
+
+- Go places the implementation under `internal/core`. Move the host
+  functions to `internal/core/shell.go` in package `core`. The generated
+  `core_gen.go` files at the root and in each subpackage contain aliases
+  and forwarding functions. Include subdirectories in distribution builds.
+- In Python, re-export the new module in `__init__.py` with
+  `from . import wire as wire`. Add native wrappers in `wire.py`. The
+  compiler regenerates `wire_gen.py`.
+- Ruby reopens the public namespace as a nested module. Add native
+  methods there.
+- Rust keeps `mod core_gen;` private. Add `#[rustfmt::skip] mod api_gen;`
+  and change the public re-export to `pub use api_gen::*;`.
+- TypeScript re-exports `./api_gen.ts` from `src/mod.ts`. Each namespace
+  has a generated module such as `src/wire_gen.ts`.
+
+For host-only types, Go uses a `bnd` prefix and Python a leading underscore.
+Ruby constants are private, Rust types have crate visibility and TypeScript
+uses structural types. Update existing host implementations when changing
+record visibility. The generated `API.md` omits implementation types.
+The provenance manifest still includes them.
+
 ## Adding a target
 
 `boundaries target add <name>` registers it in `[[.Name]]`'s manifest;

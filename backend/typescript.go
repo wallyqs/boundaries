@@ -16,7 +16,7 @@ func init() { register(tsBackend{}) }
 func (tsBackend) Name() string      { return "typescript" }
 func (tsBackend) Toolchain() string { return "node" }
 
-func (tsBackend) GeneratedCore(Options) string { return "src/core_gen.ts" }
+func (tsBackend) GeneratedCore(*ir.Bundle, Options) string { return "src/core_gen.ts" }
 
 func (tsBackend) SourceSuffixes() []string { return []string{".ts"} }
 
@@ -111,13 +111,14 @@ func tsBytes(s string) string {
 }
 
 type tsGen struct {
-	b      *ir.Bundle
-	opts   Options
-	w      *writer
-	needs  needs
-	taken  map[string]bool
-	f      *ir.Func
-	locals *names
+	surface ir.Surface
+	b       *ir.Bundle
+	opts    Options
+	w       *writer
+	needs   needs
+	taken   map[string]bool
+	f       *ir.Func
+	locals  *names
 }
 
 func (g *tsGen) local(name string) string {
@@ -131,7 +132,7 @@ func (g *tsGen) clash(s string) bool { return tsReserved[s] || g.taken[s] }
 func (g *tsGen) errorClass() string { return pascal(g.opts.Target.Ident) + "Error" }
 
 func (tsBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
-	g := &tsGen{b: b, opts: opts, needs: needs{}, taken: map[string]bool{}}
+	g := &tsGen{surface: b.Surface("typescript"), b: b, opts: opts, needs: needs{}, taken: map[string]bool{}}
 	funcs := funcsFor(b, "typescript")
 	for _, f := range funcs {
 		g.taken[tsFuncName(f.Name, f.Public())] = true
@@ -198,7 +199,15 @@ func (tsBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 
 	o := &Output{}
 	o.add("src/core_gen.ts", core)
-	o.add("src/dispatch_gen.ts", g.dispatch(funcs))
+	entry := "core_gen"
+	if len(g.surface.Namespaces) > 0 {
+		entry = "api_gen"
+		o.add("src/api_gen.ts", g.api(""))
+		for _, ns := range g.surface.Namespaces {
+			o.add("src/"+ns+"_gen.ts", g.api(ns))
+		}
+	}
+	o.add("src/dispatch_gen.ts", g.dispatch(entry, funcs))
 	o.add("conformance.ts", strings.NewReplacer("__FIXTURES__", opts.Fixtures).Replace(tsRunner))
 	o.add("API.md", apiDoc(b, opts, "TypeScript", tsFuncName, g.signature, func(n string) string { return n }, camel, tsType))
 	o.add("boundaries-capabilities.json", capabilities(b, opts, tsFuncName, func(n string) string { return n }, tsHostName))
@@ -206,14 +215,37 @@ func (tsBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 	for _, h := range b.HostList() {
 		hostNames = append(hostNames, tsHostName(h.Name))
 	}
-	o.add("boundaries-provenance.json", provenance(b, opts, "src/core_gen.ts", []string{"src/core_gen.ts", "src/dispatch_gen.ts", "conformance.ts", "API.md", "boundaries-capabilities.json", "boundaries-provenance.json"}, region, symbols, hostNames))
+	o.addProvenance(opts, "src/core_gen.ts", region, symbols, hostNames)
 	o.once("package.json", fmt.Sprintf("{\n  \"name\": %q,\n  \"version\": %q,\n  \"description\": \"%s, compiled from its IR by boundaries\",\n  \"type\": \"module\",\n  \"exports\": {\n    \".\": \"./src/mod.ts\"\n  },\n  \"engines\": {\n    \"node\": \">=22.18\"\n  },\n  \"scripts\": {\n    \"conformance\": \"node --no-warnings conformance.ts\"\n  }\n}\n", opts.Target.Module, opts.Version, opts.Project))
 	o.once("tsconfig.json", "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"NodeNext\",\n    \"moduleResolution\": \"NodeNext\",\n    \"strict\": true,\n    \"allowImportingTsExtensions\": true,\n    \"noEmit\": true,\n    \"erasableSyntaxOnly\": true,\n    \"types\": [\"node\"]\n  },\n  \"include\": [\"src\", \"conformance.ts\"]\n}\n")
 	o.once(".prettierignore", "# The emitter shapes the generated files; a formatter must not rewrite them,\n# or the drift gate fails.\nsrc/*_gen.ts\nconformance.ts\n")
-	o.once("src/mod.ts", fmt.Sprintf("// %s for TypeScript, compiled from the project's IR by boundaries.\n//\n// The generated core is core_gen.ts; this module re-exports it. shell.ts holds\n// the hand-written host capabilities and any idiomatic wrappers.\nexport * from \"./core_gen.ts\";\n", opts.Project))
+	o.once("src/mod.ts", fmt.Sprintf("// %s for TypeScript, compiled from the project's IR by boundaries.\n//\n// The generated core is core_gen.ts; this module re-exports it. shell.ts holds\n// the hand-written host capabilities and any idiomatic wrappers.\nexport * from \"./%s.ts\";\n", opts.Project, entry))
 	o.once("src/shell.ts", g.shell())
 	o.once("README.md", fmt.Sprintf("# %s for TypeScript\n\nPackage `%s`, ES modules, no runtime dependencies. Node 22.18 or later runs\nthe TypeScript sources directly; Deno and Bun do as well.\n\nCompiled from the project's IR by `boundaries compile`. The generated core\n(`src/core_gen.ts`) owns every behavioural decision; the shell (`src/shell.ts`)\nowns the host capabilities and any idiomatic wrappers. Edit the IR or the\nshell, never the generated files.\n\n- `API.md` lists the public functions and the oracle each one reproduces.\n- `node conformance.ts` replays the fixtures measured from the oracle.\n", opts.Project, opts.Target.Module))
 	return o, nil
+}
+
+func (g *tsGen) api(ns string) string {
+	w := newWriter("  ")
+	w.line("// Code generated by boundaries compile; DO NOT EDIT.")
+	records, functions := exportsFor(g.b, g.surface, "typescript", ns)
+	w.line("export {")
+	if ns == "" {
+		w.line("  %s,", g.errorClass())
+	}
+	for _, name := range records {
+		w.line("  type %s,", name)
+	}
+	for _, name := range functions {
+		w.line("  %s,", name)
+	}
+	w.line("} from \"./core_gen.ts\";")
+	if ns == "" {
+		for _, group := range g.surface.Namespaces {
+			w.line("export * as %s from \"./%s_gen.ts\";", camel(group), group)
+		}
+	}
+	return w.String()
 }
 
 func (g *tsGen) params(params []*ir.Param) string {
@@ -236,7 +268,11 @@ func (g *tsGen) record(r *ir.Record) {
 	} else {
 		w.line("/** An immutable record from the IR. */")
 	}
-	w.line("export interface %s {", r.Name)
+	visibility := ""
+	if g.surface.Public(r.Name) {
+		visibility = "export "
+	}
+	w.line("%sinterface %s {", visibility, r.Name)
 	w.in()
 	for _, f := range r.Fields {
 		w.line("readonly %s: %s;", camel(f.Name), tsType(f.Type))
@@ -640,13 +676,13 @@ func (g *tsGen) prelude() string {
 	return sb.String()
 }
 
-func (g *tsGen) dispatch(funcs []*ir.Func) string {
+func (g *tsGen) dispatch(entry string, funcs []*ir.Func) string {
 	w := newWriter("  ")
 	w.line("// Code generated by boundaries compile; DO NOT EDIT.")
 	w.line("//")
 	w.line("// The conformance dispatch table: how the runner decodes fixture arguments,")
 	w.line("// calls each public function and encodes its result.")
-	w.line("import * as core from \"./core_gen.ts\";")
+	w.line("import * as core from \"./%s.ts\";", entry)
 	w.line("")
 	w.line("// %s", MarkerBegin)
 	w.line("")
@@ -654,6 +690,9 @@ func (g *tsGen) dispatch(funcs []*ir.Func) string {
 	w.line("")
 	w.line("export const RECORDS: Record<string, [string, string, string][]> = {")
 	for _, r := range g.b.RecordList() {
+		if !g.surface.Public(r.Name) {
+			continue
+		}
 		var fields []string
 		for _, f := range r.Fields {
 			fields = append(fields, fmt.Sprintf("[%q, %q, %q]", f.Name, camel(f.Name), f.Type.String()))
@@ -671,7 +710,7 @@ func (g *tsGen) dispatch(funcs []*ir.Func) string {
 		for _, p := range f.Params {
 			params = append(params, fmt.Sprintf("%q", p.Type.String()))
 		}
-		w.line("  %q: { fn: core.%s, params: [%s], ret: %q, throws: %t },", f.Name, tsFuncName(f.Name, true), strings.Join(params, ", "), f.Ret.String(), f.Throws)
+		w.line("  %q: { fn: core.%s, params: [%s], ret: %q, throws: %t },", f.Name, qualify("typescript", f.Namespace(), tsFuncName(f.Name, true)), strings.Join(params, ", "), f.Ret.String(), f.Throws)
 	}
 	w.line("};")
 	w.line("")
@@ -692,6 +731,16 @@ func (g *tsGen) shell() string {
 		w.line("// as exported functions named host<Name>; the generated core imports them.")
 		w.line("export {};")
 		return w.String()
+	}
+	// Private host records are structural: scaffold their shapes locally
+	// without exporting them through the package's public module.
+	for _, name := range hostRecords(g.b) {
+		if g.surface.Public(name) {
+			w.line("import type { %s } from \"./core_gen.ts\";", name)
+		} else {
+			g.w = w
+			g.record(g.b.Records[name])
+		}
 	}
 	for _, h := range hosts {
 		g.locals = newNames()

@@ -16,7 +16,9 @@ func init() { register(rbBackend{}) }
 func (rbBackend) Name() string      { return "ruby" }
 func (rbBackend) Toolchain() string { return "ruby" }
 
-func (rbBackend) GeneratedCore(o Options) string { return "lib/" + o.Target.Ident + "/core_gen.rb" }
+func (rbBackend) GeneratedCore(_ *ir.Bundle, o Options) string {
+	return "lib/" + o.Target.Ident + "/core_gen.rb"
+}
 
 func (rbBackend) SourceSuffixes() []string { return []string{".rb"} }
 
@@ -106,13 +108,14 @@ func rbBytes(s string) string {
 }
 
 type rbGen struct {
-	b      *ir.Bundle
-	opts   Options
-	w      *writer
-	needs  needs
-	taken  map[string]bool
-	f      *ir.Func
-	locals *names
+	surface ir.Surface
+	b       *ir.Bundle
+	opts    Options
+	w       *writer
+	needs   needs
+	taken   map[string]bool
+	f       *ir.Func
+	locals  *names
 }
 
 func (g *rbGen) local(name string) string {
@@ -124,22 +127,40 @@ func (g *rbGen) local(name string) string {
 func (g *rbGen) clash(s string) bool { return rbReserved[s] || g.taken[s] }
 
 func (rbBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
-	g := &rbGen{b: b, opts: opts, needs: needs{}, taken: map[string]bool{}}
+	g := &rbGen{surface: b.Surface("ruby"), b: b, opts: opts, needs: needs{}, taken: map[string]bool{}}
 	funcs := funcsFor(b, "ruby")
 	mod := RubyModule(opts.Target.Ident)
 	body := newWriter("  ")
 	g.w = body
 	body.indent = 1
-	var symbols []string
+	var symbols, privateRecords []string
+	for _, ns := range g.surface.Namespaces {
+		body.line("module %s", pascal(ns))
+		body.line("end")
+		body.line("")
+	}
 	for _, r := range b.RecordList() {
+		ns, public := g.surface.Records[r.Name]
 		g.record(r)
-		symbols = append(symbols, r.Name)
+		if !public {
+			privateRecords = append(privateRecords, ":"+r.Name)
+		}
+		symbols = append(symbols, qualify("ruby", ns, r.Name))
+	}
+	if len(privateRecords) > 0 {
+		body.line("private_constant %s", strings.Join(privateRecords, ", "))
+		body.line("")
 	}
 	var private []string
 	for _, f := range funcs {
 		g.function(f)
 		symbols = append(symbols, rbFuncName(f.Name))
-		if !f.Public() {
+		if ns := f.Namespace(); ns != "" {
+			name := rbFuncName(f.Name)
+			body.line("%s.define_singleton_method(:%s, &method(:%s))", pascal(ns), name, name)
+			body.line("")
+		}
+		if !f.Public() || f.Namespace() != "" {
 			private = append(private, ":"+rbFuncName(f.Name))
 		}
 	}
@@ -191,7 +212,7 @@ func (rbBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 	for _, h := range b.HostList() {
 		hostNames = append(hostNames, rbHostName(h.Name))
 	}
-	o.add("boundaries-provenance.json", provenance(b, opts, "lib/"+ident+"/core_gen.rb", []string{"lib/" + ident + "/core_gen.rb", "lib/" + ident + "/dispatch_gen.rb", "conformance.rb", "API.md", "boundaries-capabilities.json", "boundaries-provenance.json"}, region, symbols, hostNames))
+	o.addProvenance(opts, "lib/"+ident+"/core_gen.rb", region, symbols, hostNames)
 	o.once(ident+".gemspec", fmt.Sprintf("# frozen_string_literal: true\n\nGem::Specification.new do |spec|\n  spec.name = %q\n  spec.version = %q\n  spec.summary = \"%s, compiled from its IR by boundaries\"\n  spec.authors = [\"boundaries\"]\n  spec.files = Dir[\"lib/**/*.rb\"]\n  spec.required_ruby_version = \">= 3.2\"\nend\n", opts.Target.Module, opts.Version, opts.Project))
 	o.once("lib/"+ident+".rb", fmt.Sprintf("# frozen_string_literal: true\n\n# %s for Ruby, compiled from the project's IR by boundaries.\n#\n# The generated core is %s/core_gen.rb; shell.rb holds the hand-written host\n# capabilities and any idiomatic wrappers.\nrequire_relative \"%s/core_gen\"\nrequire_relative \"%s/shell\"\n", opts.Project, ident, ident, ident))
 	o.once("lib/"+ident+"/shell.rb", g.shell())
@@ -249,7 +270,7 @@ func (g *rbGen) record(r *ir.Record) {
 	for _, f := range r.Fields {
 		fields = append(fields, ":"+rbField(f.Name))
 	}
-	w.line("%s = Data.define(%s)", r.Name, strings.Join(fields, ", "))
+	w.line("%s = Data.define(%s)", qualify("ruby", g.surface.Records[r.Name], r.Name), strings.Join(fields, ", "))
 	w.line("")
 }
 
@@ -403,7 +424,7 @@ func (g *rbGen) expr(e *ir.Expr) string {
 		for i := range e.Args {
 			parts = append(parts, a(i))
 		}
-		return e.Callee + ".new(" + strings.Join(parts, ", ") + ")"
+		return qualify("ruby", g.surface.Records[e.Callee], e.Callee) + ".new(" + strings.Join(parts, ", ") + ")"
 	case "core.field":
 		return a(0) + "." + rbField(e.Args[1].Lit.Str)
 	case "core.copy":
@@ -661,11 +682,14 @@ func (g *rbGen) dispatch(funcs []*ir.Func) string {
 	w.line("")
 	w.line("  DISPATCH_RECORDS = {")
 	for _, r := range g.b.RecordList() {
+		if !g.surface.Public(r.Name) {
+			continue
+		}
 		var fields []string
 		for _, f := range r.Fields {
 			fields = append(fields, fmt.Sprintf("[%q, %q, %q]", f.Name, rbField(f.Name), f.Type.String()))
 		}
-		w.line("    %q => [%s, [%s]],", r.Name, r.Name, strings.Join(fields, ", "))
+		w.line("    %q => [%s, [%s]],", r.Name, qualify("ruby", g.surface.Records[r.Name], r.Name), strings.Join(fields, ", "))
 	}
 	w.line("  }.freeze")
 	w.line("")
@@ -678,7 +702,11 @@ func (g *rbGen) dispatch(funcs []*ir.Func) string {
 		for _, p := range f.Params {
 			params = append(params, fmt.Sprintf("%q", p.Type.String()))
 		}
-		w.line("    %q => [method(:%s), [%s], %q, %t],", f.Name, rbFuncName(f.Name), strings.Join(params, ", "), f.Ret.String(), f.Throws)
+		prefix := ""
+		if ns := f.Namespace(); ns != "" {
+			prefix = pascal(ns) + "."
+		}
+		w.line("    %q => [%smethod(:%s), [%s], %q, %t],", f.Name, prefix, rbFuncName(f.Name), strings.Join(params, ", "), f.Ret.String(), f.Throws)
 	}
 	w.line("  }.freeze")
 	w.line("")
@@ -712,6 +740,7 @@ func (g *rbGen) shell() string {
 		w.line("  def self.%s(%s)", rbHostName(h.Name), g.params(h.Params))
 		w.line("    raise NotImplementedError, \"host @%s is not implemented in the Ruby shell\"", h.Name)
 		w.line("  end")
+		w.line("  private_class_method :%s", rbHostName(h.Name))
 		w.line("")
 	}
 	w.line("end")

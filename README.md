@@ -145,6 +145,33 @@ control flow and oracle attribution before compilation. Run
 `boundaries ir ops` for the operation reference. Each new project also
 includes a language guide under `ir/spec/`.
 
+### Choose a public API
+
+Public functions default to the package root. Add `namespace = "wire"`
+to a public function to expose it through a submodule. For example, this
+declaration puts both `pack` and `Packet` in `wire` if no other public
+signature uses the record.
+
+```
+record @Packet { value: bytes }
+
+func @pack(%value: bytes) -> @Packet attributes { oracle = "packet.go:Pack", namespace = "wire" } {
+  %packet := core.record @Packet (%value)
+  core.return %packet
+}
+```
+
+The compiler follows each target's public signatures through record fields,
+lists and optionals. A type shared between modules lives at the package root.
+Implementation-only records stay private. For an explicit guarantee, set
+`public = false` on a record to reject any public use or `public = true` to
+keep a standalone root export. Code upgrading from a version that exported
+every record should mark standalone public types before recompiling.
+
+`API.md` and `boundaries-capabilities.json` show the resulting bindings.
+When adopting namespaces in an existing project, update the hand-written
+entry points as described in `ir/spec/backend.md`.
+
 ### Measurement and verification
 
 For a library, configure the extractor to call the pinned oracle with
