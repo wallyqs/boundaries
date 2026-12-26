@@ -18,7 +18,12 @@ func init() { register(goBackend{}) }
 func (goBackend) Name() string      { return "go" }
 func (goBackend) Toolchain() string { return "go" }
 
-func (goBackend) GeneratedCore(Options) string { return "core_gen.go" }
+func (goBackend) GeneratedCore(b *ir.Bundle, _ Options) string {
+	if len(b.Surface("go").Namespaces) != 0 {
+		return "internal/core/core_gen.go"
+	}
+	return "core_gen.go"
+}
 
 func (goBackend) SourceSuffixes() []string { return []string{".go"} }
 
@@ -62,7 +67,19 @@ func goFuncName(name string, public bool) string {
 
 func goHostName(name string) string { return "host" + pascal(name) }
 
-func goType(t *ir.Type) string {
+func (g *goGen) recordName(name string) string {
+	ns, ok := g.surface.Records[name]
+	if !ok {
+		return "bnd" + name
+	}
+	if ns == "" && g.sharedPrefix != "" {
+		g.importRoot = true
+		return g.sharedPrefix + name
+	}
+	return name
+}
+
+func (g *goGen) goType(t *ir.Type) string {
 	switch t.Kind {
 	case ir.KindBool:
 		return "bool"
@@ -75,16 +92,16 @@ func goType(t *ir.Type) string {
 	case ir.KindBytes:
 		return "[]byte"
 	case ir.KindList:
-		return "[]" + goType(t.Elem)
+		return "[]" + g.goType(t.Elem)
 	case ir.KindOptional:
-		return "*" + goType(t.Elem)
+		return "*" + g.goType(t.Elem)
 	case ir.KindRecord:
-		return t.Name
+		return g.recordName(t.Name)
 	}
 	return "any"
 }
 
-func goZero(t *ir.Type) string {
+func (g *goGen) goZero(t *ir.Type) string {
 	switch t.Kind {
 	case ir.KindBool:
 		return "false"
@@ -93,20 +110,23 @@ func goZero(t *ir.Type) string {
 	case ir.KindString:
 		return `""`
 	case ir.KindRecord:
-		return t.Name + "{}"
+		return g.recordName(t.Name) + "{}"
 	}
 	return "nil"
 }
 
 type goGen struct {
-	b       *ir.Bundle
-	opts    Options
-	w       *writer
-	needs   needs
-	imports map[string]bool
-	taken   map[string]bool // module-level Go names, to keep locals clear of them
-	f       *ir.Func
-	locals  *names
+	surface      ir.Surface
+	sharedPrefix string // root records in a subpackage signature
+	importRoot   bool
+	b            *ir.Bundle
+	opts         Options
+	w            *writer
+	needs        needs
+	imports      map[string]bool
+	taken        map[string]bool // module-level Go names, to keep locals clear of them
+	f            *ir.Func
+	locals       *names
 }
 
 func (g *goGen) local(name string) string {
@@ -117,8 +137,8 @@ func (g *goGen) local(name string) string {
 // symbols. The runtime helpers' prefix is kept out by unprefix.
 func (g *goGen) clash(s string) bool { return goReserved[s] || g.taken[s] }
 
-func (goBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
-	g := &goGen{b: b, opts: opts, w: newWriter("\t"), needs: needs{}, imports: map[string]bool{}, taken: map[string]bool{}}
+func (be goBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
+	g := &goGen{surface: b.Surface("go"), b: b, opts: opts, w: newWriter("\t"), needs: needs{}, imports: map[string]bool{}, taken: map[string]bool{}}
 	funcs := funcsFor(b, "go")
 	for _, f := range funcs {
 		g.taken[goFuncName(f.Name, f.Public())] = true
@@ -127,14 +147,14 @@ func (goBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 		g.taken[goHostName(h.Name)] = true
 	}
 	for _, r := range b.RecordList() {
-		g.taken[r.Name] = true
+		g.taken[g.recordName(r.Name)] = true
 	}
 	body := newWriter("\t")
 	g.w = body
 	var symbols []string
 	for _, r := range b.RecordList() {
 		g.record(r)
-		symbols = append(symbols, r.Name)
+		symbols = append(symbols, g.recordName(r.Name))
 	}
 	for _, f := range funcs {
 		g.function(f)
@@ -149,7 +169,7 @@ func (goBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 	out.line("// project's IR and reproduces the oracle it names. Behaviour lives in the IR;")
 	out.line("// the shell beside this file supplies the host capabilities and the idiomatic API.")
 	out.line("")
-	out.line("package %s", opts.Target.Ident)
+	out.line("package %s", g.corePackage())
 	out.line("")
 	if len(g.imports) > 0 {
 		out.line("import (")
@@ -169,7 +189,8 @@ func (goBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 	if hosts := b.HostList(); len(hosts) > 0 {
 		out.line("// Host capabilities the shell must implement (see shell.go):")
 		for _, h := range hosts {
-			out.line("//   func %s(%s) %s", goHostName(h.Name), goParams(g, h.Params), goResult(h.Ret, h.Throws))
+			g.locals = newNames()
+			out.line("//   func %s(%s) %s", goHostName(h.Name), goParams(g, h.Params), g.goResult(h.Ret, h.Throws))
 		}
 		out.line("")
 	}
@@ -180,7 +201,8 @@ func (goBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 
 	o := &Output{}
 	var err error
-	if core, err = gofmt("core_gen.go", core); err != nil {
+	corePath := be.GeneratedCore(b, opts)
+	if core, err = gofmt(corePath, core); err != nil {
 		return nil, err
 	}
 	region, _ = Region(core)
@@ -192,19 +214,25 @@ func (goBackend) Emit(b *ir.Bundle, opts Options) (*Output, error) {
 	if err != nil {
 		return nil, err
 	}
-	o.add("core_gen.go", core)
+	o.add(corePath, core)
+	forwarders, err := GoForwarders(b, opts)
+	if err != nil {
+		return nil, err
+	}
+	o.Files = append(o.Files, forwarders...)
 	o.add("dispatch_gen_test.go", dispatch)
 	o.add("conformance_test.go", runner)
-	o.add("API.md", apiDoc(b, opts, "Go", goFuncName, g.signature, func(n string) string { return n }, pascal, goType))
+	o.add("API.md", apiDoc(b, opts, "Go", goFuncName, g.signature, func(n string) string { return n }, pascal, g.goType))
 	o.add("boundaries-capabilities.json", capabilities(b, opts, goFuncName, func(n string) string { return n }, goHostName))
 	var hostNames []string
 	for _, h := range b.HostList() {
 		hostNames = append(hostNames, goHostName(h.Name))
 	}
-	o.add("boundaries-provenance.json", provenance(b, opts, "core_gen.go", []string{"core_gen.go", "dispatch_gen_test.go", "conformance_test.go", "API.md", "boundaries-capabilities.json", "boundaries-provenance.json"}, region, symbols, hostNames))
+	o.addProvenance(opts, corePath, region, symbols, hostNames)
 	o.once("go.mod", fmt.Sprintf("module %s\n\ngo 1.22\n", opts.Target.Module))
-	o.once("shell.go", g.shell())
-	o.once("README.md", goReadme(opts))
+	shellPath := strings.TrimSuffix(corePath, "core_gen.go") + "shell.go"
+	o.once(shellPath, g.shell())
+	o.once("README.md", goReadme(opts, corePath, shellPath))
 	return o, nil
 }
 
@@ -221,34 +249,34 @@ func gofmt(name, src string) (string, error) {
 func goParams(g *goGen, params []*ir.Param) string {
 	parts := make([]string, len(params))
 	for i, p := range params {
-		parts[i] = g.local(p.Name) + " " + goType(p.Type)
+		parts[i] = g.local(p.Name) + " " + g.goType(p.Type)
 	}
 	return strings.Join(parts, ", ")
 }
 
-func goResult(t *ir.Type, throws bool) string {
+func (g *goGen) goResult(t *ir.Type, throws bool) string {
 	if throws {
-		return "(" + goType(t) + ", error)"
+		return "(" + g.goType(t) + ", error)"
 	}
-	return goType(t)
+	return g.goType(t)
 }
 
 func (g *goGen) signature(f *ir.Func) string {
 	g.locals = newNames()
-	return fmt.Sprintf("func %s(%s) %s", goFuncName(f.Name, f.Public()), goParams(g, f.Params), goResult(f.Ret, f.Throws))
+	return fmt.Sprintf("func %s(%s) %s", goFuncName(f.Name, f.Public()), goParams(g, f.Params), g.goResult(f.Ret, f.Throws))
 }
 
 func (g *goGen) record(r *ir.Record) {
 	w := g.w
 	if a := r.Attr("doc"); a != nil {
-		w.line("// %s %s", r.Name, a.Str)
+		w.line("// %s %s", g.recordName(r.Name), a.Str)
 	} else {
-		w.line("// %s is an immutable record from the IR.", r.Name)
+		w.line("// %s is an immutable record from the IR.", g.recordName(r.Name))
 	}
-	w.line("type %s struct {", r.Name)
+	w.line("type %s struct {", g.recordName(r.Name))
 	w.in()
 	for _, f := range r.Fields {
-		w.line("%s %s", pascal(f.Name), goType(f.Type))
+		w.line("%s %s", pascal(f.Name), g.goType(f.Type))
 	}
 	w.out()
 	w.line("}")
@@ -265,7 +293,7 @@ func (g *goGen) function(f *ir.Func) {
 		w.line("//")
 	}
 	w.line("// Oracle: %s", f.Oracle())
-	w.line("func %s(%s) %s {", name, goParams(g, f.Params), goResult(f.Ret, f.Throws))
+	w.line("func %s(%s) %s {", name, goParams(g, f.Params), g.goResult(f.Ret, f.Throws))
 	w.in()
 	if hasThrowingCall(g.b, f) {
 		w.line("var err error")
@@ -315,7 +343,7 @@ func walkAssigns(stmts []ir.Stmt, fn func(*ir.AssignStmt)) {
 
 func (g *goGen) failReturn() string {
 	if g.f.Throws {
-		return "return " + goZero(g.f.Ret) + ", err"
+		return "return " + g.goZero(g.f.Ret) + ", err"
 	}
 	return "panic(err)"
 }
@@ -332,7 +360,7 @@ func (g *goGen) block(stmts []ir.Stmt) {
 			target := g.local(s.Target)
 			if s.Expr.Op == "core.call" && calleeThrows(g.b, s.Expr.Callee) {
 				if s.Declare {
-					w.line("var %s %s", target, goType(s.Expr.Type))
+					w.line("var %s %s", target, g.goType(s.Expr.Type))
 				}
 				w.line("%s, err = %s", target, g.expr(s.Expr))
 				w.line("if err != nil {")
@@ -343,7 +371,7 @@ func (g *goGen) block(stmts []ir.Stmt) {
 				continue
 			}
 			if s.Declare {
-				w.line("var %s %s = %s", target, goType(s.Expr.Type), g.expr(s.Expr))
+				w.line("var %s %s = %s", target, g.goType(s.Expr.Type), g.expr(s.Expr))
 			} else {
 				w.line("%s = %s", target, g.expr(s.Expr))
 			}
@@ -392,7 +420,7 @@ func (g *goGen) block(stmts []ir.Stmt) {
 			}
 		case *ir.FailStmt:
 			g.imports["errors"] = true
-			w.line("return %s, errors.New(%s)", goZero(g.f.Ret), g.operand(s.Message))
+			w.line("return %s, errors.New(%s)", g.goZero(g.f.Ret), g.operand(s.Message))
 		case *ir.PushStmt:
 			w.line("%s = append(%s, %s)", g.operand(s.List), g.operand(s.List), g.operand(s.Value))
 		case *ir.SetStmt:
@@ -472,7 +500,7 @@ func (g *goGen) expr(e *ir.Expr) string {
 		for i, f := range r.Fields {
 			parts = append(parts, pascal(f.Name)+": "+a(i))
 		}
-		return r.Name + "{" + strings.Join(parts, ", ") + "}"
+		return g.recordName(r.Name) + "{" + strings.Join(parts, ", ") + "}"
 	case "core.field":
 		return a(0) + "." + pascal(e.Args[1].Lit.Str)
 	case "core.copy":
@@ -627,7 +655,7 @@ func (g *goGen) expr(e *ir.Expr) string {
 	case "core.ascii_upper":
 		return g.needs.use("bndASCIIUpper") + "(" + a(0) + ")"
 	case "core.list":
-		return goType(e.Type) + "{}"
+		return g.goType(e.Type) + "{}"
 	case "core.some":
 		return g.needs.use("bndSome") + "(" + a(0) + ")"
 	case "core.none":
@@ -691,7 +719,7 @@ func (g *goGen) dispatch(funcs []*ir.Func) string {
 	w := newWriter("\t")
 	w.line("// Code generated by boundaries compile; DO NOT EDIT.")
 	w.line("")
-	w.line("package %s", g.opts.Target.Ident)
+	w.line("package %s", g.testPackage())
 	w.line("")
 	w.line("import (")
 	w.line("\t\"encoding/base64\"")
@@ -699,6 +727,19 @@ func (g *goGen) dispatch(funcs []*ir.Func) string {
 	w.line("\t\"fmt\"")
 	w.line("\t\"math\"")
 	w.line("\t\"strconv\"")
+	if len(g.surface.Namespaces) > 0 {
+		for _, ns := range append([]string{""}, g.surface.Namespaces...) {
+			records, functions := exportsFor(g.b, g.surface, "go", ns)
+			if len(records)+len(functions) == 0 {
+				continue
+			}
+			path := g.opts.Target.Module
+			if ns != "" {
+				path += "/" + ns
+			}
+			w.line("\tbndPkg_%s %q", ns, path)
+		}
+	}
 	w.line(")")
 	w.line("")
 	w.line("// %s", MarkerBegin)
@@ -716,13 +757,17 @@ func (g *goGen) dispatch(funcs []*ir.Func) string {
 	w.line("var _ = strconv.Itoa")
 	w.line("")
 	for _, r := range g.b.RecordList() {
-		w.line("func bndDecRec%s(v any) (%s, error) {", r.Name, r.Name)
+		if !g.surface.Public(r.Name) {
+			continue
+		}
+		typ := g.testPrefix(g.surface.Records[r.Name]) + r.Name
+		w.line("func bndDecRec%s(v any) (%s, error) {", r.Name, typ)
 		w.in()
 		w.line("m, ok := v.(map[string]any)")
 		w.line("if !ok {")
-		w.line("\treturn %s{}, fmt.Errorf(\"expected an object for %s\")", r.Name, r.Name)
+		w.line("\treturn %s{}, fmt.Errorf(\"expected an object for %s\")", typ, r.Name)
 		w.line("}")
-		w.line("var out %s", r.Name)
+		w.line("var out %s", typ)
 		w.line("var err error")
 		for _, f := range r.Fields {
 			w.line("if out.%s, err = %s(m[%q]); err != nil {", pascal(f.Name), g.decoder(f.Type), f.Name)
@@ -733,7 +778,7 @@ func (g *goGen) dispatch(funcs []*ir.Func) string {
 		w.out()
 		w.line("}")
 		w.line("")
-		w.line("func bndEncRec%s(r %s) any {", r.Name, r.Name)
+		w.line("func bndEncRec%s(r %s) any {", r.Name, typ)
 		w.in()
 		w.line("return map[string]any{")
 		for _, f := range r.Fields {
@@ -766,7 +811,7 @@ func (g *goGen) dispatch(funcs []*ir.Func) string {
 			w.line("\treturn nil, \"\", false, fmt.Errorf(\"argument %d (%s): %%w\", err)", i, p.Name)
 			w.line("}")
 		}
-		call := goFuncName(f.Name, true) + "(" + strings.Join(names, ", ") + ")"
+		call := g.testPrefix(f.Namespace()) + goFuncName(f.Name, true) + "(" + strings.Join(names, ", ") + ")"
 		if f.Throws {
 			w.line("r, ferr := %s", call)
 			w.line("if ferr != nil {")
@@ -984,7 +1029,7 @@ func bndEncOptionalOf[T any](enc func(T) any) func(*T) any {
 `
 
 func (g *goGen) runner() string {
-	return strings.NewReplacer("__FIXTURES__", g.opts.Fixtures, "__PKG__", g.opts.Target.Ident).Replace(goRunner)
+	return strings.NewReplacer("__FIXTURES__", g.opts.Fixtures, "__PKG__", g.testPackage()).Replace(goRunner)
 }
 
 const goRunner = `// Code generated by boundaries compile; DO NOT EDIT.
@@ -1107,12 +1152,12 @@ func bndCanonical(v any) string {
 
 func (g *goGen) shell() string {
 	w := newWriter("\t")
-	w.line("// Package %s is generated from %s's IR by boundaries. This file is the", g.opts.Target.Ident, g.opts.Project)
+	w.line("// Package %s is generated from %s's IR by boundaries. This file is the", g.corePackage(), g.opts.Project)
 	w.line("// hand-written shell: it implements the host capabilities the IR declares and")
 	w.line("// may add idiomatic wrappers over the generated core in core_gen.go. It must")
 	w.line("// not decide anything the IR owns; a protocol literal or a policy here is a")
 	w.line("// parity bug.")
-	w.line("package %s", g.opts.Target.Ident)
+	w.line("package %s", g.corePackage())
 	w.line("")
 	hosts := g.b.HostList()
 	if len(hosts) == 0 {
@@ -1127,7 +1172,7 @@ func (g *goGen) shell() string {
 		} else {
 			w.line("// %s implements the IR host capability @%s.", goHostName(h.Name), h.Name)
 		}
-		w.line("func %s(%s) %s {", goHostName(h.Name), goParams(g, h.Params), goResult(h.Ret, h.Throws))
+		w.line("func %s(%s) %s {", goHostName(h.Name), goParams(g, h.Params), g.goResult(h.Ret, h.Throws))
 		w.line("\tpanic(\"host @%s is not implemented in the Go shell\")", h.Name)
 		w.line("}")
 		w.line("")
@@ -1135,17 +1180,17 @@ func (g *goGen) shell() string {
 	return w.String()
 }
 
-func goReadme(opts Options) string {
+func goReadme(opts Options, corePath, shellPath string) string {
 	return fmt.Sprintf(`# %s for Go
 
 Module `+"`%s`"+`, package `+"`%s`"+`, standard library only.
 
 The package is compiled from the project's IR by `+"`boundaries compile`"+`. The
-generated core (`+"`core_gen.go`"+`) owns every behavioural decision; the shell
-(`+"`shell.go`"+`) owns the host capabilities and any idiomatic wrappers. Edit
+generated core (`+"`%s`"+`) owns every behavioural decision; the shell
+(`+"`%s`"+`) owns the host capabilities and any idiomatic wrappers. Edit
 the IR or the shell, never the generated files.
 
 - `+"`API.md`"+` lists the public functions and the oracle each one reproduces.
 - `+"`go test`"+` runs the conformance fixtures measured from the oracle.
-`, opts.Project, opts.Target.Module, opts.Target.Ident)
+`, opts.Project, opts.Target.Module, opts.Target.Ident, corePath, shellPath)
 }

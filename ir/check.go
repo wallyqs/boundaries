@@ -48,9 +48,9 @@ var (
 	fieldNameRe  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
-var funcAttrs = map[string]LitKind{"oracle": LitString, "targets": LitString, "public": LitBool, "doc": LitString}
+var funcAttrs = map[string]LitKind{"namespace": LitString, "oracle": LitString, "targets": LitString, "public": LitBool, "doc": LitString}
 var hostAttrs = map[string]LitKind{"doc": LitString, "effect": LitString, "oracle": LitString}
-var recordAttrs = map[string]LitKind{"oracle": LitString, "doc": LitString}
+var recordAttrs = map[string]LitKind{"public": LitBool, "oracle": LitString, "doc": LitString}
 
 type checker struct {
 	b     *Bundle
@@ -89,6 +89,7 @@ func Check(b *Bundle, opts CheckOptions) []Diag {
 		}
 	}
 	c.declarations()
+	c.checkSurface()
 	for _, d := range b.Declarations {
 		if !funcNameRe.MatchString(d.Name) {
 			c.errorf(d.Pos, "invalid %s symbol @%s", d.Phase, d.Name)

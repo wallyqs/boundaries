@@ -202,11 +202,11 @@ func buildRunner(ctx context.Context, m *manifest.Manifest, b *ir.Bundle, p *syn
 			if err := writeAdapterFile(filepath.Join(scratch, f.Path), []byte(f.Content), 0600); err != nil {
 				return err
 			}
-			if f.Path == be.GeneratedCore(config) {
+			if f.Path == be.GeneratedCore(b, config) {
 				core = []byte(f.Content)
 			}
 		}
-		installed, _, err := stageFile(m.Root(), filepath.Join(t.Package, be.GeneratedCore(config)))
+		installed, _, err := stageFile(m.Root(), filepath.Join(t.Package, be.GeneratedCore(b, config)))
 		if err != nil || len(core) == 0 || !bytes.Equal(installed, core) {
 			return fmt.Errorf("missing or stale generated core")
 		}

@@ -64,21 +64,25 @@ func AuditContext(ctx context.Context, m *manifest.Manifest, b *ir.Bundle, targe
 		fail("%s: %v", provPath, err)
 		return r, nil
 	}
-	corePath := filepath.Join(pkgDir, be.GeneratedCore(opts))
+	coreFile := be.GeneratedCore(b, opts)
+	if prov.Core != coreFile {
+		fail("provenance names %s as the core, expected %s", prov.Core, coreFile)
+	}
+	corePath := filepath.Join(pkgDir, coreFile)
 	core, err := os.ReadFile(corePath)
 	if err != nil {
-		fail("generated core %s is missing; run `boundaries compile`", be.GeneratedCore(opts))
+		fail("generated core %s is missing; run `boundaries compile`", coreFile)
 		return r, nil
 	}
 	coreText := string(core)
 	if strings.Count(coreText, backend.MarkerBegin) != 1 || strings.Count(coreText, backend.MarkerEnd) != 1 {
-		fail("%s must carry exactly one begin and one end marker", be.GeneratedCore(opts))
+		fail("%s must carry exactly one begin and one end marker", coreFile)
 		return r, nil
 	}
 	region, _ := backend.Region(coreText)
 	sum := sha256.Sum256([]byte(region))
 	if got := hex.EncodeToString(sum[:]); got != prov.RegionSHA {
-		fail("the generated region of %s differs from what the compiler emitted (sha256 %s, manifest %s): it was edited by hand, or the package is stale", be.GeneratedCore(opts), got[:12], prov.RegionSHA[:12])
+		fail("the generated region of %s differs from what the compiler emitted (sha256 %s, manifest %s): it was edited by hand, or the package is stale", coreFile, got[:12], prov.RegionSHA[:12])
 	}
 	regionStart := strings.Index(coreText, backend.MarkerBegin)
 	regionEnd := strings.LastIndex(coreText, backend.MarkerEnd)
@@ -86,6 +90,18 @@ func AuditContext(ctx context.Context, m *manifest.Manifest, b *ir.Bundle, targe
 	generated := map[string]bool{}
 	for _, g := range prov.Generated {
 		generated[filepath.ToSlash(g)] = true
+	}
+	// Only exact compiler-generated forwarding functions may share the
+	// implementation's name. Never trust the list of generated paths alone.
+	forwarders := map[string]string{}
+	if target == "go" {
+		files, err := backend.GoForwarders(b, opts)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			forwarders[f.Path] = f.Content
+		}
 	}
 	// Collect the package's source files.
 	type source struct {
@@ -114,6 +130,13 @@ func AuditContext(ctx context.Context, m *manifest.Manifest, b *ir.Bundle, targe
 				if err != nil {
 					return err
 				}
+				if want, ok := forwarders[rel]; ok {
+					delete(forwarders, rel)
+					if string(text) == want && generated[rel] {
+						break
+					}
+					fail("%s differs from the generated public API", rel)
+				}
 				sources = append(sources, source{rel: rel, text: string(text), isCore: path == corePath, isGen: generated[rel], absPath: path})
 				break
 			}
@@ -124,6 +147,9 @@ func AuditContext(ctx context.Context, m *manifest.Manifest, b *ir.Bundle, targe
 		return nil, err
 	}
 
+	for rel := range forwarders {
+		fail("missing generated public API %s", rel)
+	}
 	// Every Core symbol: exactly one definition, inside the core's region.
 	irSymbols := map[string]bool{}
 	for _, f := range b.FuncList() {
@@ -147,7 +173,7 @@ func AuditContext(ctx context.Context, m *manifest.Manifest, b *ir.Bundle, targe
 				defs++
 				switch {
 				case !src.isCore:
-					fail("%s is defined in %s; Core functions are generated into %s only (a hand-written shadow is a parity bug)", name, src.rel, be.GeneratedCore(opts))
+					fail("%s is defined in %s; Core functions are generated into %s only (a hand-written shadow is a parity bug)", name, src.rel, coreFile)
 				case loc[0] < regionStart || loc[0] > regionEnd:
 					fail("%s is defined outside the generated region of %s", name, src.rel)
 				}
