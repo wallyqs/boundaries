@@ -15,6 +15,7 @@ import (
 	"github.com/wallyqs/boundaries.dev/backend"
 	"github.com/wallyqs/boundaries.dev/gate"
 	"github.com/wallyqs/boundaries.dev/internal/synthesis"
+	"github.com/wallyqs/boundaries.dev/ir"
 	"github.com/wallyqs/boundaries.dev/manifest"
 	"github.com/wallyqs/boundaries.dev/oracle"
 )
@@ -194,6 +195,7 @@ func (s *ExecutableState) hashFiles(m *manifest.Manifest, verify bool) error {
 	if len(s.Runners) != len(names) {
 		return fmt.Errorf("executable target set changed")
 	}
+	var bundle *ir.Bundle
 	for i, target := range names {
 		r := &s.Runners[i]
 		if r.Target != target || r.Artifact != synthesis.CLIArtifact(m, target) {
@@ -210,7 +212,14 @@ func (s *ExecutableState) hashFiles(m *manifest.Manifest, verify bool) error {
 		}
 		if s.Profile.RequestFor(target) != "" {
 			t := m.Targets[target]
-			core := backend.Backends[target].GeneratedCore(backend.Options{Target: backend.Target{Name: target, Ident: t.Ident, Module: t.Module, Package: t.Package}})
+			if bundle == nil {
+				var err error
+				bundle, err = ir.LoadBundle(m.Path(m.IR.Root))
+				if err != nil {
+					return err
+				}
+			}
+			core := backend.Backends[target].GeneratedCore(bundle, backend.Options{Target: backend.Target{Name: target, Ident: t.Ident, Module: t.Module, Package: t.Package}})
 			if err := check(filepath.Join(t.Package, core), &r.CoreSHA); err != nil {
 				return err
 			}

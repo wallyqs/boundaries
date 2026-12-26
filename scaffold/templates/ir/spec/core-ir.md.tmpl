@@ -27,6 +27,23 @@ module @name version "1" {
   `targets`; `public = false` keeps it out of the package's API and the
   conformance dispatch.
 
+## Public records and namespaces
+
+A public function can declare `namespace = "wire"` to place its binding
+in a submodule. Use a single lowercase snake_case identifier. The checker
+rejects reserved names, collisions and a namespace on a private function.
+IR calls and fixtures keep the original symbol name.
+
+For each target the compiler traces public parameter and result types
+through lists, optionals and record fields. A record used by one namespace
+belongs there. Records shared by multiple namespaces or used by the root
+API live at the root. Records needed only inside function bodies, private
+functions or host signatures remain implementation details.
+
+Use `public = true` on a record to export it at the root independently of
+function signatures. Use `public = false` to require privacy. The checker
+rejects a public signature or exported field that would expose it.
+
 ## Types
 
 `bool`, `i64`, `f64`, `string`, `bytes`, `list<T>`, `optional<T>` (T not

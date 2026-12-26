@@ -16,7 +16,14 @@ func Explain(b *Bundle, name string) (string, error) {
 		return sb.String(), nil
 	}
 	if r := b.Records[name]; r != nil {
-		fmt.Fprintf(&sb, "record @%s (%s)\n", r.Name, r.Pos)
+		vis := "private"
+		if ns, ok := b.Surface("").Records[r.Name]; ok {
+			vis = "public"
+			if ns != "" {
+				vis += " in " + ns
+			}
+		}
+		fmt.Fprintf(&sb, "record @%s (%s, %s)\n", r.Name, vis, r.Pos)
 		for _, f := range r.Fields {
 			fmt.Fprintf(&sb, "  %s: %s\n", f.Name, f.Type)
 		}
@@ -51,6 +58,8 @@ func Explain(b *Bundle, name string) (string, error) {
 	vis := "public"
 	if !f.Public() {
 		vis = "private"
+	} else if ns := f.Namespace(); ns != "" {
+		vis += " in " + ns
 	}
 	fmt.Fprintf(&sb, "func @%s(%s) -> %s%s (%s, %s)\n", f.Name, formatParams(f.Params), f.Ret, throwsText(f.Throws), vis, f.Pos)
 	fmt.Fprintf(&sb, "  oracle: %s\n", f.Oracle())
