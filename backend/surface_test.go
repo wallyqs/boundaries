@@ -153,6 +153,9 @@ type Host = probe.HostState;
 				})
 			}
 			if tc.target == "rust" {
+				t.Run("rustfmt", func(t *testing.T) {
+					run(t, "rustfmt", "--edition", "2021", "--check", "tests/conformance.rs")
+				})
 				// Separate imports ensure the compiler diagnoses each leaked
 				// name independently of what the other imports do.
 				for _, name := range []string{"send_value", "Packet", "Scratch", "HostState"} {

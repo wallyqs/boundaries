@@ -834,10 +834,20 @@ func (g *rsGen) conformance(funcs []*ir.Func) string {
 	w.line("// below is deliberately minimal so the package stays dependency-free.")
 	w.line("#![allow(clippy::all, unused_variables, unused_mut, dead_code)]")
 	w.line("")
-	w.line("use %s::*;", g.opts.Target.Ident)
+	// Keep the public test name stable and protect the generated imports,
+	// dispatch and JSON reader from crate-wide cargo fmt invocations.
+	w.line("#[test]")
+	w.line("fn conformance() {")
+	w.line("    bnd_fixtures::bnd_run();")
+	w.line("}")
+	w.line("")
+	w.line("#[rustfmt::skip]")
+	w.line("mod bnd_fixtures {")
+	w.in()
+	w.line("use ::%s::*;", g.opts.Target.Ident)
 	for _, ns := range g.surface.Namespaces {
 		records, functions := exportsFor(g.b, g.surface, "rust", ns)
-		w.line("use %s::%s::{%s};", g.opts.Target.Ident, ns, strings.Join(append(records, functions...), ", "))
+		w.line("use ::%s::%s::{%s};", g.opts.Target.Ident, ns, strings.Join(append(records, functions...), ", "))
 	}
 	w.line("")
 	w.line("// %s", MarkerBegin)
@@ -943,7 +953,14 @@ func (g *rsGen) conformance(funcs []*ir.Func) string {
 	w.line("")
 	w.line("// %s", MarkerEnd)
 	w.line("")
-	w.raw(strings.ReplaceAll(rsRunner, "__FIXTURES__", g.opts.Fixtures))
+	for line := range strings.Lines(strings.ReplaceAll(rsRunner, "__FIXTURES__", g.opts.Fixtures)) {
+		if line != "\n" {
+			w.raw(w.unit)
+		}
+		w.raw(line)
+	}
+	w.out()
+	w.line("}")
 	return w.String()
 }
 
@@ -1322,8 +1339,7 @@ fn bnd_list_json(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-#[test]
-fn conformance() {
+pub(super) fn bnd_run() {
     let fixtures = std::env::var("BOUNDARIES_FIXTURES").unwrap_or_else(|_| format!("{}/__FIXTURES__", env!("CARGO_MANIFEST_DIR")));
     let mut files = Vec::new();
     bnd_list_json(std::path::Path::new(&fixtures), &mut files);
