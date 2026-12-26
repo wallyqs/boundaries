@@ -469,6 +469,12 @@ func (g *pyGen) expr(e *ir.Expr) string {
 			return truncRem(a(0), c, "%", "if", "else")
 		}
 		return g.needs.use("_bnd_rem") + "(" + a(0) + ", " + a(1) + ")"
+	case "core.bit_and":
+		return "(" + a(0) + " & " + a(1) + ")"
+	case "core.bit_or":
+		return "(" + a(0) + " | " + a(1) + ")"
+	case "core.bit_xor":
+		return "(" + a(0) + " ^ " + a(1) + ")"
 	case "core.neg":
 		return "(-" + a(0) + ")"
 	case "core.min":
@@ -494,6 +500,8 @@ func (g *pyGen) expr(e *ir.Expr) string {
 		return "float(" + a(0) + ")"
 	case "core.f64_to_i64":
 		return "int(" + a(0) + ")"
+	case "core.fixed":
+		return "format(" + a(0) + ", f\".{" + a(1) + "}f\")"
 	case "core.decimal":
 		return "str(" + a(0) + ")"
 	case "core.parse_i64":

@@ -495,6 +495,12 @@ func (g *goGen) expr(e *ir.Expr) string {
 		return a(0) + " / " + a(1)
 	case "core.rem":
 		return a(0) + " % " + a(1)
+	case "core.bit_and":
+		return "(" + a(0) + " & " + a(1) + ")"
+	case "core.bit_or":
+		return "(" + a(0) + " | " + a(1) + ")"
+	case "core.bit_xor":
+		return "(" + a(0) + " ^ " + a(1) + ")"
 	case "core.neg":
 		return "-" + a(0)
 	case "core.min":
@@ -538,6 +544,9 @@ func (g *goGen) expr(e *ir.Expr) string {
 		return "float64(" + a(0) + ")"
 	case "core.f64_to_i64":
 		return "int64(" + a(0) + ")"
+	case "core.fixed":
+		g.imports["strconv"] = true
+		return "strconv.FormatFloat(" + a(0) + ", 'f', int(" + a(1) + "), 64)"
 	case "core.decimal":
 		g.imports["strconv"] = true
 		return "strconv.FormatInt(" + a(0) + ", 10)"
