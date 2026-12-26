@@ -429,6 +429,12 @@ func (g *tsGen) expr(e *ir.Expr) string {
 		return "(" + a(0) + " / " + a(1) + ")"
 	case "core.rem":
 		return g.needs.use("bndRemI64") + "(" + a(0) + ", " + a(1) + ")"
+	case "core.bit_and":
+		return "((" + a(0) + " & " + a(1) + ") >>> 0)"
+	case "core.bit_or":
+		return "((" + a(0) + " | " + a(1) + ") >>> 0)"
+	case "core.bit_xor":
+		return "((" + a(0) + " ^ " + a(1) + ") >>> 0)"
 	case "core.neg":
 		return "(-" + a(0) + ")"
 	case "core.min":
@@ -472,6 +478,8 @@ func (g *tsGen) expr(e *ir.Expr) string {
 		return "(" + a(0) + " + 0)"
 	case "core.f64_to_i64":
 		return "Math.trunc(" + a(0) + ")"
+	case "core.fixed":
+		return g.needs.use("bndFixed") + "(" + a(0) + ", " + a(1) + ")"
 	case "core.decimal":
 		return "String(" + a(0) + ")"
 	case "core.parse_i64":
@@ -553,15 +561,36 @@ func (g *tsGen) expr(e *ir.Expr) string {
 }
 
 var tsHelpers = map[string]string{
-	"bndUnitOffset":    "// The UTF-16 offset k code points after offset from, clamped to s.length.\nfunction bndUnitOffset(s: string, from: number, k: number): number {\n  let u = from;\n  for (let n = 0; n < k && u < s.length; n++) {\n    const c = s.charCodeAt(u);\n    u += c >= 0xd800 && c <= 0xdbff ? 2 : 1;\n  }\n  return u;\n}",
-	"bndEncoder":       "const bndEncoder = new TextEncoder();",
-	"bndDecoder":       "// Strict, and keeps a leading U+FEFF: TextDecoder strips a BOM by default,\n// which no other target does.\nconst bndDecoder = new TextDecoder(\"utf-8\", { fatal: true, ignoreBOM: true });",
-	"bndDivI64":        "function bndDivI64(a: number, b: number): number {\n  if (b === 0) throw new RangeError(\"integer division by zero\");\n  return Math.trunc(a / b);\n}",
-	"bndRemI64":        "function bndRemI64(a: number, b: number): number {\n  if (b === 0) throw new RangeError(\"integer division by zero\");\n  const r = a % b;\n  return r === 0 ? 0 : r;\n}",
-	"bndBytesEq":       "function bndBytesEq(a: Uint8Array, b: Uint8Array): boolean {\n  if (a.length !== b.length) return false;\n  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;\n  return true;\n}",
-	"bndBytesCmp":      "function bndBytesCmp(a: Uint8Array, b: Uint8Array): number {\n  const n = Math.min(a.length, b.length);\n  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;\n  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;\n}",
-	"bndStrCmp":        "// Code-point order without decoding: UTF-16 order differs from it only\n// where a surrogate (U+10000 and above) meets a unit in U+E000..U+FFFF, so\n// lift surrogates above that range at the first difference.\nfunction bndStrCmp(a: string, b: string): number {\n  const n = Math.min(a.length, b.length);\n  for (let i = 0; i < n; i++) {\n    let x = a.charCodeAt(i), y = b.charCodeAt(i);\n    if (x !== y) {\n      if (x >= 0xd800 && x <= 0xdfff) x += 0x2000;\n      else if (x >= 0xe000) x -= 0x800;\n      if (y >= 0xd800 && y <= 0xdfff) y += 0x2000;\n      else if (y >= 0xe000) y -= 0x800;\n      return x < y ? -1 : 1;\n    }\n  }\n  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;\n}",
-	"bndParseI64":      "function bndParseI64(s: string): number | null {\n  if (!/^[+-]?[0-9]+$/.test(s)) return null;\n  // Range-check the digits, not the double: Number() rounds, so i64::MAX\n  // would read as 2^63 and -2^63-1 as -2^63.\n  const neg = s[0] === \"-\";\n  const digits = s.replace(/^[+-]?0*/, \"\");\n  const limit = neg ? \"9223372036854775808\" : \"9223372036854775807\";\n  if (digits.length > 19 || (digits.length === 19 && digits > limit)) return null;\n  return Number(s) + 0;\n}",
+	"bndUnitOffset": "// The UTF-16 offset k code points after offset from, clamped to s.length.\nfunction bndUnitOffset(s: string, from: number, k: number): number {\n  let u = from;\n  for (let n = 0; n < k && u < s.length; n++) {\n    const c = s.charCodeAt(u);\n    u += c >= 0xd800 && c <= 0xdbff ? 2 : 1;\n  }\n  return u;\n}",
+	"bndEncoder":    "const bndEncoder = new TextEncoder();",
+	"bndDecoder":    "// Strict, and keeps a leading U+FEFF: TextDecoder strips a BOM by default,\n// which no other target does.\nconst bndDecoder = new TextDecoder(\"utf-8\", { fatal: true, ignoreBOM: true });",
+	"bndDivI64":     "function bndDivI64(a: number, b: number): number {\n  if (b === 0) throw new RangeError(\"integer division by zero\");\n  return Math.trunc(a / b);\n}",
+	"bndRemI64":     "function bndRemI64(a: number, b: number): number {\n  if (b === 0) throw new RangeError(\"integer division by zero\");\n  const r = a % b;\n  return r === 0 ? 0 : r;\n}",
+	"bndBytesEq":    "function bndBytesEq(a: Uint8Array, b: Uint8Array): boolean {\n  if (a.length !== b.length) return false;\n  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;\n  return true;\n}",
+	"bndBytesCmp":   "function bndBytesCmp(a: Uint8Array, b: Uint8Array): number {\n  const n = Math.min(a.length, b.length);\n  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;\n  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;\n}",
+	"bndStrCmp":     "// Code-point order without decoding: UTF-16 order differs from it only\n// where a surrogate (U+10000 and above) meets a unit in U+E000..U+FFFF, so\n// lift surrogates above that range at the first difference.\nfunction bndStrCmp(a: string, b: string): number {\n  const n = Math.min(a.length, b.length);\n  for (let i = 0; i < n; i++) {\n    let x = a.charCodeAt(i), y = b.charCodeAt(i);\n    if (x !== y) {\n      if (x >= 0xd800 && x <= 0xdfff) x += 0x2000;\n      else if (x >= 0xe000) x -= 0x800;\n      if (y >= 0xd800 && y <= 0xdfff) y += 0x2000;\n      else if (y >= 0xe000) y -= 0x800;\n      return x < y ? -1 : 1;\n    }\n  }\n  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;\n}",
+	"bndParseI64":   "function bndParseI64(s: string): number | null {\n  if (!/^[+-]?[0-9]+$/.test(s)) return null;\n  // Range-check the digits, not the double: Number() rounds, so i64::MAX\n  // would read as 2^63 and -2^63-1 as -2^63.\n  const neg = s[0] === \"-\";\n  const digits = s.replace(/^[+-]?0*/, \"\");\n  const limit = neg ? \"9223372036854775808\" : \"9223372036854775807\";\n  if (digits.length > 19 || (digits.length === 19 && digits > limit)) return null;\n  return Number(s) + 0;\n}",
+	"bndFixed": `// toFixed breaks ties upwards and turns to exponents at 1e21, so this works
+// on the exact value.
+function bndFixed(v: number, places: number): string {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, v);
+  const bits = view.getBigUint64(0);
+  const biased = Number(bits >> 52n) & 0x7ff;
+  const mantissa = (bits & 0xfffffffffffffn) | (biased > 0 ? 1n << 52n : 0n);
+  const exponent = Math.max(biased, 1) - 1075;
+  let n = mantissa * 10n ** BigInt(places);
+  if (exponent >= 0) n <<= BigInt(exponent);
+  else {
+    const unit = 1n << BigInt(-exponent);
+    const rest = n % unit;
+    n /= unit;
+    if (rest * 2n > unit || (rest * 2n === unit && n % 2n === 1n)) n++;
+  }
+  const digits = n.toString().padStart(places + 1, "0");
+  const whole = digits.slice(0, digits.length - places);
+  return (bits >> 63n ? "-" : "") + whole + (places > 0 ? "." + digits.slice(-places) : "");
+}`,
 	"bndFromUtf8":      "function bndFromUtf8(b: Uint8Array): string | null {\n  try {\n    return bndDecoder.decode(b);\n  } catch {\n    return null;\n  }\n}",
 	"bndByte":          "function bndByte(v: number): Uint8Array {\n  if (v < 0 || v > 255) throw new RangeError(\"byte out of range\");\n  return new Uint8Array([v]);\n}",
 	"bndFromCodepoint": "function bndFromCodepoint(cp: number): string {\n  if (cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) throw new RangeError(\"invalid code point\");\n  return String.fromCodePoint(cp);\n}",

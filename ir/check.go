@@ -823,6 +823,11 @@ func (fc *fnCtx) exprType(e *Expr, expected *Type, sc *scope) *Type {
 		}
 		fc.literalDivisor(e, TI64)
 		return TI64
+	case "core.bit_and", "core.bit_or", "core.bit_xor":
+		for _, a := range e.Args {
+			fc.operand(a, TI64, sc, false)
+		}
+		return TI64
 	case "core.eq", "core.ne":
 		anchor := fc.anchor(e, nil, sc)
 		if anchor != nil && !anchor.IsScalar() {
@@ -854,6 +859,10 @@ func (fc *fnCtx) exprType(e *Expr, expected *Type, sc *scope) *Type {
 		return TI64
 	case "core.decimal":
 		fc.operand(e.Args[0], TI64, sc, false)
+		return TString
+	case "core.fixed":
+		fc.operand(e.Args[0], TF64, sc, false)
+		fc.operand(e.Args[1], TI64, sc, false)
 		return TString
 	case "core.parse_i64":
 		fc.operand(e.Args[0], TString, sc, false)

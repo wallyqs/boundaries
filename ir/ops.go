@@ -38,6 +38,11 @@ func init() {
 	op("core.max", "arithmetic", 2, 2, "(%a: N, %b: N)", "N", "The larger operand.")
 	op("core.abs", "arithmetic", 1, 1, "(%a: N)", "N", "Absolute value.")
 
+	const bits = " Operands are within 0..2^32-1; targets disagree outside that range."
+	op("core.bit_and", "arithmetic", 2, 2, "(%a: i64, %b: i64)", "i64", "Bitwise and."+bits)
+	op("core.bit_or", "arithmetic", 2, 2, "(%a: i64, %b: i64)", "i64", "Bitwise or."+bits)
+	op("core.bit_xor", "arithmetic", 2, 2, "(%a: i64, %b: i64)", "i64", "Bitwise exclusive or."+bits+" Shift with core.mul and core.div.")
+
 	// Comparison and logic
 	op("core.eq", "comparison", 2, 2, "(%a: S, %b: S)", "bool", "Equality of two scalars of the same type. f64 follows IEEE-754 (NaN is never equal).")
 	op("core.ne", "comparison", 2, 2, "(%a: S, %b: S)", "bool", "Inequality of two scalars.")
@@ -53,6 +58,7 @@ func init() {
 	op("core.i64_to_f64", "conversion", 1, 1, "(%a: i64)", "f64", "Exact below 2^53, rounded to nearest above.")
 	op("core.f64_to_i64", "conversion", 1, 1, "(%a: f64)", "i64", "Truncation toward zero. Defined only for finite values within i64; targets disagree outside that range, so guard first.")
 	op("core.decimal", "conversion", 1, 1, "(%a: i64)", "string", "Decimal spelling, with a leading '-' when negative.")
+	op("core.fixed", "conversion", 2, 2, "(%a: f64, %places: i64)", "string", "Decimal spelling with exactly this many digits after the point, no exponent, rounded from the exact binary value with ties to even. Defined for finite values and 0..100 places. A negative value that rounds to zero keeps its sign.")
 	op("core.parse_i64", "conversion", 1, 1, "(%s: string)", "optional<i64>", "Strict decimal parse: optional sign, digits only, no spaces, within i64; otherwise none.")
 	op("core.utf8", "conversion", 1, 1, "(%s: string)", "bytes", "The UTF-8 encoding of a string.")
 	op("core.from_utf8", "conversion", 1, 1, "(%b: bytes)", "optional<string>", "Decode UTF-8 strictly; none when the bytes are not valid UTF-8.")

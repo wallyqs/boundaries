@@ -435,6 +435,12 @@ func (g *rbGen) expr(e *ir.Expr) string {
 			return truncRem(a(0), c, "%", "?", ":")
 		}
 		return g.needs.use("bnd_rem") + "(" + a(0) + ", " + a(1) + ")"
+	case "core.bit_and":
+		return "(" + a(0) + " & " + a(1) + ")"
+	case "core.bit_or":
+		return "(" + a(0) + " | " + a(1) + ")"
+	case "core.bit_xor":
+		return "(" + a(0) + " ^ " + a(1) + ")"
 	case "core.neg":
 		return "(-" + a(0) + ")"
 	case "core.min":
@@ -460,6 +466,8 @@ func (g *rbGen) expr(e *ir.Expr) string {
 		return a(0) + ".to_f"
 	case "core.f64_to_i64":
 		return a(0) + ".truncate"
+	case "core.fixed":
+		return g.needs.use("bnd_fixed") + "(" + a(0) + ", " + a(1) + ")"
 	case "core.decimal":
 		return a(0) + ".to_s"
 	case "core.parse_i64":
@@ -548,6 +556,13 @@ end`,
   return nil unless s.match?(/\A[+-]?[0-9]+\z/)
   v = s.to_i
   v < -(1 << 63) || v >= (1 << 63) ? nil : v
+end`,
+	"bnd_fixed": `# format rounds some values that are close to a tie the wrong way, so this
+# works on the exact value.
+def self.bnd_fixed(v, places)
+  digits = (v.abs.to_r * 10**places).round(half: :even).to_s.rjust(places + 1, "0")
+  digits = digits.insert(-places - 1, ".") if places > 0
+  v < 0 || (v == 0 && 1 / v < 0) ? "-" + digits : digits
 end`,
 	"bnd_from_utf8": `def self.bnd_from_utf8(b)
   s = b.dup.force_encoding(Encoding::UTF_8)

@@ -158,7 +158,8 @@ type rsGen struct {
 	taken  map[string]bool
 	f      *ir.Func
 	locals *names
-	params map[string]bool // bindings that are parameters, hence references
+	params map[string]bool         // bindings that are parameters, hence references
+	dead   map[*ir.AssignStmt]bool // assignments rustc would report as never read
 }
 
 func (g *rsGen) local(name string) string {
@@ -284,6 +285,7 @@ func (g *rsGen) record(r *ir.Record) {
 func (g *rsGen) function(f *ir.Func) {
 	g.f = f
 	g.locals = newNames()
+	g.dead = deadStores(f)
 	g.params = map[string]bool{}
 	for _, p := range f.Params {
 		g.params[p.Name] = true
@@ -392,13 +394,25 @@ func (g *rsGen) literal(l *ir.Literal, t *ir.Type, owned bool) string {
 func (g *rsGen) block(stmts []ir.Stmt) {
 	w := g.w
 	for _, s := range stmts {
+		if a, ok := s.(*ir.AssignStmt); ok && g.dead[a] && !a.Declare && droppable(a.Expr) {
+			continue
+		}
 		c := ir.CommentsOf(s)
 		for _, lc := range c.Leading {
 			w.line("//%s", commentText(lc))
 		}
 		switch s := s.(type) {
 		case *ir.AssignStmt:
-			if s.Declare {
+			if g.dead[s] {
+				// The binding keeps its declaration, which rustc checks is
+				// assigned before every read, and the expression its effects.
+				if s.Declare {
+					w.line("let mut %s: %s;", g.local(s.Target), rsOwned(s.Expr.Type))
+				}
+				if !droppable(s.Expr) {
+					w.line("let _ = %s;", g.expr(s.Expr))
+				}
+			} else if s.Declare {
 				w.line("let mut %s: %s = %s;", g.local(s.Target), rsOwned(s.Expr.Type), g.expr(s.Expr))
 			} else {
 				w.line("%s = %s;", g.local(s.Target), g.expr(s.Expr))
@@ -457,6 +471,8 @@ func (g *rsGen) block(stmts []ir.Stmt) {
 				w.line("let mut %s: i64 = %s as i64;", g.local(s.Index), raw)
 			}
 			g.block(s.Body)
+			// The name may be declared again after the loop, as an owned value.
+			delete(g.params, s.Item)
 			w.out()
 			w.line("}")
 		case *ir.BreakStmt:
@@ -536,6 +552,12 @@ func (g *rsGen) expr(e *ir.Expr) string {
 		return "(" + r(0) + " / " + r(1) + ")"
 	case "core.rem":
 		return "(" + r(0) + " % " + r(1) + ")"
+	case "core.bit_and":
+		return "(" + r(0) + " & " + r(1) + ")"
+	case "core.bit_or":
+		return "(" + r(0) + " | " + r(1) + ")"
+	case "core.bit_xor":
+		return "(" + r(0) + " ^ " + r(1) + ")"
 	case "core.neg":
 		return "(-" + r(0) + ")"
 	case "core.min":
@@ -566,6 +588,8 @@ func (g *rsGen) expr(e *ir.Expr) string {
 		return "(" + r(0) + " as f64)"
 	case "core.f64_to_i64":
 		return "(" + r(0) + " as i64)"
+	case "core.fixed":
+		return "format!(\"{:.*}\", " + r(1) + " as usize, " + r(0) + ")"
 	case "core.decimal":
 		return r(0) + ".to_string()"
 	case "core.parse_i64":
