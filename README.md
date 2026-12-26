@@ -251,3 +251,15 @@ Other commands:
 
 Flags common to project commands: -C <dir> runs in another directory.
 ```
+
+## License
+
+Copyright 2026 Waldemar Quevedo.
+
+Boundaries is licensed under the [Apache License 2.0](LICENSE). Vendored
+libraries under `internal/` keep their own licenses.
+
+The Boundaries license places no conditions on the code and project files
+that Boundaries generates for you, including the runtime helpers and scaffold
+templates copied into them. You may license that output as you choose.
+Material derived from an oracle may still be subject to the oracle's license.
