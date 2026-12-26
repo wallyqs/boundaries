@@ -856,7 +856,7 @@ func (g *rsGen) conformance(funcs []*ir.Func) string {
 		if !g.surface.Public(r.Name) {
 			continue
 		}
-		w.line("fn bnd_dec_rec_%s(v: &Json) -> Result<%s, String> {", r.Name, r.Name)
+		w.line("fn bnd_dec_rec_%s(v: &Json) -> Result<%s, String> {", rsCodecName(r.Name), r.Name)
 		w.in()
 		w.line("let obj = v.as_object().ok_or_else(|| \"expected an object for %s\".to_string())?;", r.Name)
 		for _, f := range r.Fields {
@@ -870,7 +870,7 @@ func (g *rsGen) conformance(funcs []*ir.Func) string {
 		w.out()
 		w.line("}")
 		w.line("")
-		w.line("fn bnd_enc_rec_%s(r: &%s) -> Json {", r.Name, r.Name)
+		w.line("fn bnd_enc_rec_%s(r: &%s) -> Json {", rsCodecName(r.Name), r.Name)
 		w.in()
 		w.line("Json::Object(vec![")
 		for _, f := range r.Fields {
@@ -964,6 +964,22 @@ func (g *rsGen) conformance(funcs []*ir.Func) string {
 	return w.String()
 }
 
+// Preserve every capital boundary when spelling a codec helper. Record
+// names contain no underscores, so ID and Id still have distinct helpers.
+func rsCodecName(name string) string {
+	var out strings.Builder
+	for i, c := range name {
+		if c >= 'A' && c <= 'Z' {
+			if i > 0 {
+				out.WriteByte('_')
+			}
+			c += 'a' - 'A'
+		}
+		out.WriteRune(c)
+	}
+	return out.String()
+}
+
 func (g *rsGen) rsDecoder(t *ir.Type, src string) string {
 	switch t.Kind {
 	case ir.KindBool:
@@ -981,13 +997,13 @@ func (g *rsGen) rsDecoder(t *ir.Type, src string) string {
 	case ir.KindOptional:
 		return "bnd_dec_optional(" + src + ", |x| " + g.rsDecoder(t.Elem, "x") + ")"
 	case ir.KindRecord:
-		return "bnd_dec_rec_" + t.Name + "(" + src + ")"
+		return "bnd_dec_rec_" + rsCodecName(t.Name) + "(" + src + ")"
 	}
 	return "Err(\"unsupported\".to_string())"
 }
 
-func (g *rsGen) rsEncoder(t *ir.Type, src string) string {
-	src = "(" + src + ")"
+func (g *rsGen) rsEncoder(t *ir.Type, arg string) string {
+	src := "(" + arg + ")"
 	switch t.Kind {
 	case ir.KindBool:
 		return "Json::Bool(*" + src + ")"
@@ -998,13 +1014,13 @@ func (g *rsGen) rsEncoder(t *ir.Type, src string) string {
 	case ir.KindString:
 		return "Json::Str(" + src + ".to_string())"
 	case ir.KindBytes:
-		return "bnd_enc_bytes(" + src + ")"
+		return "bnd_enc_bytes(" + arg + ")"
 	case ir.KindList:
 		return "Json::Array(" + src + ".iter().map(|x| " + g.rsEncoder(t.Elem, "x") + ").collect())"
 	case ir.KindOptional:
 		return "match " + src + " { Some(x) => " + g.rsEncoder(t.Elem, "x") + ", None => Json::Null }"
 	case ir.KindRecord:
-		return "bnd_enc_rec_" + t.Name + "(" + src + ")"
+		return "bnd_enc_rec_" + rsCodecName(t.Name) + "(" + arg + ")"
 	}
 	return "Json::Null"
 }

@@ -135,6 +135,9 @@ type Host = probe.HostState;
 					t.Skip("no " + args[0])
 				}
 				cmd := exec.Command(args[0], args[1:]...)
+				if args[0] == "cargo" {
+					cmd.Env = append(os.Environ(), "RUSTFLAGS=-Dnon_snake_case -Dunused_parens")
+				}
 				cmd.Dir = dir
 				output, err := cmd.CombinedOutput()
 				if err != nil {
